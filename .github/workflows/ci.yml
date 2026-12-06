@@ -114,7 +114,7 @@ jobs:
         run: pip install -r requirements-test.txt
 
       - name: Audit Python dependencies
-        # SIX advisories are accepted, by ID, with the reasoning in
+        # Seven advisories are accepted, by ID, with the reasoning in
         # whisper/requirements.txt. Naming them one by one is the point: a new
         # advisory - including another one on transformers or accelerate - turns
         # this step red instead of hiding behind a blanket "we know about transformers".
@@ -124,9 +124,10 @@ jobs:
         #   PYSEC-2026-2290 LightGlue loading path, neither version nor model applies
         #   PYSEC-2026-3804 accelerate checkpoint index loaders, never called
         #   PYSEC-2026-3929 tokenizer save_pretrained, the service never saves one
+        #   PYSEC-2026-4174 the service disables custom generation before model loading
         run: |
           pip install pip-audit==2.9.0
-          pip-audit --strict --requirement requirements.txt             --ignore-vuln PYSEC-2025-217             --ignore-vuln PYSEC-2026-2288             --ignore-vuln PYSEC-2026-2289             --ignore-vuln PYSEC-2026-2290             --ignore-vuln PYSEC-2026-3804             --ignore-vuln PYSEC-2026-3929
+          pip-audit --strict --requirement requirements.txt             --ignore-vuln PYSEC-2025-217             --ignore-vuln PYSEC-2026-2288             --ignore-vuln PYSEC-2026-2289             --ignore-vuln PYSEC-2026-2290             --ignore-vuln PYSEC-2026-3804             --ignore-vuln PYSEC-2026-3929 --ignore-vuln PYSEC-2026-4174
 
       - name: Run tests
         # Tests that need a locally cached tokenizer snapshot skip themselves here;

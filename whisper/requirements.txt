@@ -28,7 +28,11 @@ pydantic==2.13.4
 # transformers 4.36+ required for Whisper pipeline with Flash Attention 2
 #
 # KNOWN ADVISORIES ON THE PINNED VERSION - ACCEPTED RISK, WITH REASONS.
-# pip-audit reports five advisories against 4.57.5. Four are not on this service's path:
+# PYSEC-2026-4174: whisper_service disables GenerationMixin.load_custom_generate before
+# loading any model. Transformers uses its built-in generator without consulting the
+# model repository for Python, including when an operator changes the model revision.
+# Covered by test_custom_generation_policy.py.
+# Other advisories covered by the runtime restrictions below:
 #   PYSEC-2025-217  (CVE-2025-14929) X-CLIP CHECKPOINT CONVERSION script. Never invoked.
 #   PYSEC-2026-2288 (CVE-2026-1839)  Trainer._load_rng_state -> torch.load without
 #                                    weights_only. This service does inference only and

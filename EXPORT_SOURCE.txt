@@ -1,16 +1,16 @@
 Barnaba - public export
 =======================
 
-source-commit:  d9379f5eafac8c943dc2fcfabb2ee945d1eb5c09
+source-commit:  f047660f6806a77bfae8ff82e372697d2daedfe5
 source-branch:  main
-commit-date:    2026-12-06T17:53:40+01:00
+commit-date:    2026-12-06T17:57:52+01:00
 worktree:       clean
-tooling-commit: d9379f5eafac8c943dc2fcfabb2ee945d1eb5c09
-manifest:       tools/oss-export/manifest.txt (318 wpisow)
+tooling-commit: f047660f6806a77bfae8ff82e372697d2daedfe5
+manifest:       tools/oss-export/manifest.txt (319 wpisow)
 generated:      tools/oss-export/generated.txt (36 plikow)
 dependencies:   domkniete
 legal-provenance: approved
-files:          354
+files:          355
 scan:           0 trafien
 
 SHA256 wyeksportowanych plikow:
@@ -23,7 +23,7 @@ b5faa33b7a0483dc57a88d7aa70399e6784b6261202860a334925f254ebb28a0  .github/ISSUE_
 3cd760d1c60645e7ae1e142feb7cdfe8096221a58036d4826a2284e8a3e6cb29  .github/ISSUE_TEMPLATE/language.yml
 90e4681ce393ec5f278c0005ecc9fe89d1eaffb4eb1fcf9cdcfc3f08a457b88a  .github/ISSUE_TEMPLATE/measurement.yml
 96dc19976dcadc2c2a985c3b726a625f5d5be6d10a1e1eb242be79a1be04f995  .github/pull_request_template.md
-c335f8a3d12d271b2e9d2e1b6c9d438ac83c6a454fdd192c72101634590c1d38  .github/workflows/ci.yml
+677a4104d0fc38c199ca392486a9862a9966494ee857ba3453b24954aecebe04  .github/workflows/ci.yml
 d488678f234b927b3317b255a5b0add91c55598f622e9e518ba8ed96968048b5  .gitignore
 ef2248d8d7d2818ccc1197b2c4cd6d579869bb87dd782ac0a60338c5df9fdef3  .trufflehog-exclude
 528897739c4ed7ef378f5a3c37d1cba9a3c8ab0d958779eaa1ca7a4e496ae723  app/__tests__/adminControlLoginFailure.test.mjs
@@ -256,7 +256,7 @@ eee895d759587675dd3bc3cc740df0cbd62cff23c57d6d47f1163c22bf28a30e  app/whisperReq
 72190ea81ddf3f48e735d09c8d4a1fac882b855deb8f46423aefc49bf47df050  app/wsRateLimit.js
 0eedd874156928546ded73df8857edad0669989923bdbfec03b36a58fa61ba37  CODE_OF_CONDUCT.md
 1269f41f773729bd5f7d075a155a717cec9ad61d8fcab2ef93a997e3227cc006  CONTRIBUTING.md
-2058dda47fb643504aa139054b6d8edea6a9fbf20ae76bafeab3954d35685f2c  docs/GETTING_STARTED.md
+62200dc740de72c68303ad9ab40d25843e64e77e0b379473e8edfc463fbe2d9a  docs/GETTING_STARTED.md
 83906393981af4e8ac136baff3bb79e168c0a44d9243bdbf762a22acf0e768a2  docs/images/getting-started/01-control-panel.png
 ae13444ca4fed7d1d978d0abc9dc96f851e0047a25e9d014d42fe344c618c101  docs/images/getting-started/02-password.png
 f486449a1acfd1914a57616c2c1177a1d4e48cfd653c6f2f7e43effd45c1ed37  docs/images/getting-started/03-starting.png
@@ -323,10 +323,11 @@ b06ad8c57a95e1d304663e6d10b5bb809f8adaf536dc59cadc34ad49c85775ae  whisper/rep_re
 b73cef615660ada2979fb58ab10d6fc77517af6b9d21a680ef75b594343a481e  whisper/rep_retry_selection.py
 7ded05dcbd558f8c8595872d1f4c5baffe30410c76f59d3f852841b6236fb8c9  whisper/rep_shadow.py
 1f048b3b34d5e9bfbd59a96fea6dac2e363649fca175df723d9b3349d6adc11e  whisper/requirements-test.txt
-cb69e44139ad685065c3d4da98e94980b7e285e394500ccf79a60e51db9e8686  whisper/requirements.txt
+158d82adbf45ae351aa0331ff3457a8df26acdf23e46d7e83dbe330f9c18c5c4  whisper/requirements.txt
 50c37f390b12ae666af5aef614fb5a9d92cae78bd72cda607a675bcc4cbddd21  whisper/ring_buffer.py
 53e6bea8beae829afb02d0229cf021c97ab1d5da5d962cb3956c336617c59cf7  whisper/streaming_resampler.py
 b1e1e83d3e18a6f1c9e4ad6977c9d230bd3f8734928bbe9000decc6112e001ee  whisper/test_chunk_diagnostics.py
+7d59eac271a082a8d543770c28c725b64b8c9736cfdea6cb6f00f546e5efa986  whisper/test_custom_generation_policy.py
 29abe381424445e516b1e05e105ae679e1ee7d9b355b0087acb4b6b9d75aa6e2  whisper/test_decode_asr_contract.py
 95daf936bf527c642ccbae8df4ce28b0e581286fc85e34e57540e501eb54ae4a  whisper/test_dockerfile_base_contract.py
 3bc32c849c11006ea277f619c020d0b2ab8c8788623735f4a5430acadb43c275  whisper/test_generation_compat.py
@@ -368,4 +369,4 @@ e467bbc6524fe44ad152bb5fe587b32ff9910b466a1f253925335354f71d9d1c  whisper/test_t
 dff81d0d3358ebba895f886fbbcb322d4630cdbd6baaeb13af8f6fc4564ea99b  whisper/token_timestamp_probe.py
 9c2feb8e66b71ec1376bb07e2ffa37bb37aee4be6ad12de78b674c597686975c  whisper/trim_context.py
 093d4b8f13a21a833f3f1c3854f83204d079aaa9323bf8b121b2ce19f9bff2f5  whisper/vad_processor.py
-e417e872fd782277bd2c07fe9a044bd33d6c73aa8be810ef25ddacb220e1a9e2  whisper/whisper_service.py
+fed19115bcd24db1468d61366d7aad1448a761230d2888480076860e914be379  whisper/whisper_service.py

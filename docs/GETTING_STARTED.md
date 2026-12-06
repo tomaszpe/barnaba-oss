@@ -38,6 +38,8 @@ voices. Tigrinya requires the optional noncommercial MMS model in the gateway.
 
 ## 2. Before you start
 
+The reference configuration is intended for noncommercial use. Review the [model licenses and requirements for commercial deployments](../README.md#third-party-models-and-services) before provisioning Azure.
+
 - Use Git, PowerShell 7, Azure CLI with Bicep, and the Container Apps extension. ACR
   builds directly from public source. You do not need a local GPU or Docker.
 - Choose a subscription and a resource group where you can create resources and

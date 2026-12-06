@@ -33,6 +33,7 @@ import numpy as np
 import torch
 import transformers
 from transformers import pipeline
+from transformers.generation import GenerationMixin
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -744,6 +745,17 @@ def _token_timestamp_probe_environment() -> dict:
         # probe is dead, so every "no_measurement" has a cause instead of looking defect-free.
         "probe_pipeline_class": _PROBE_PIPELINE_CLASS_NAME,
     }
+
+
+def _disable_custom_generate(self, *args, **kwargs):
+    # from_pretrained treats OSError as an absent custom generator and keeps
+    # the built-in generate method. Do not probe any model repository for Python.
+    raise OSError("Barnaba uses the built-in Transformers generation implementation")
+
+
+# Transformers 4.57.5 probes custom generation code before checking trust_remote_code.
+# Apply this before loading any model, including an operator-approved model override.
+GenerationMixin.load_custom_generate = _disable_custom_generate
 
 
 class WhisperSingleton:
