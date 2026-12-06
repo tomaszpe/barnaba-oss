@@ -752,6 +752,7 @@
                 <button class="lang-btn" data-lang="fa" onclick="pickInitialLang('fa')"><span class="flag">🇮🇷</span><span class="name">فارسی</span></button>
                 <button class="lang-btn" data-lang="pt-BR" onclick="pickInitialLang('pt-BR')"><span class="flag">🇧🇷</span><span class="name">Português BR</span></button>
                 <button class="lang-btn" data-lang="zh" onclick="pickInitialLang('zh')"><span class="flag">🇨🇳</span><span class="name">中文</span></button>
+                <button class="lang-btn" data-lang="ti" hidden style="display:none" onclick="pickInitialLang('ti')"><span class="flag">🇪🇷</span><span class="name">ትግርኛ</span></button>
             </div>
         </div>
 
@@ -920,6 +921,7 @@
                 <button class="lang-btn" data-lang="fa"><span class="flag">🇮🇷</span><span class="name">فارسی</span></button>
                 <button class="lang-btn" data-lang="pt-BR"><span class="flag">🇧🇷</span><span class="name">Português BR</span></button>
                 <button class="lang-btn" data-lang="zh"><span class="flag">🇨🇳</span><span class="name">中文</span></button>
+                <button class="lang-btn" data-lang="ti" hidden style="display:none"><span class="flag">🇪🇷</span><span class="name">ትግርኛ</span></button>
             </div>
             <div class="section-title" style="margin-top: 20px;">Select voice</div>
             <div class="voice-selector" id="voiceSelector">
@@ -934,6 +936,7 @@
             </div>
 
             <div class="viz-wrap" id="vizWrap" style="display:none;"><canvas class="viz-canvas" id="vizCanvas"></canvas></div>
+            <div id="normalAudioWait" role="status" aria-live="polite" style="display:none; position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); width:min(86vw,360px); background:rgba(181,212,244,0.85); color:#042c53; border-radius:14px; overflow:hidden; pointer-events:none; z-index:120;"><div id="normalAudioWaitText" style="padding:16px 18px 14px; font-size:1rem; line-height:1.4; text-align:center;"></div><div style="height:7px; background:rgba(4,44,83,0.15);"><div id="normalAudioWaitFill" style="height:7px; width:0; background:#f57c00; transition:width 0.25s linear;"></div></div></div>
 
             <button class="end-translation-btn" id="endTransBtn" onclick="endTranslation()" style="display:none;">Stop translation</button>
         </div>
@@ -1001,6 +1004,10 @@
                 clearTimeout(timeout);
                 if (resp.ok) {
                     const cfg = await resp.json();
+                    document.querySelectorAll('[data-lang="ti"]').forEach(button => {
+                        button.hidden = !cfg.tigrinyaEnabled;
+                        button.style.display = cfg.tigrinyaEnabled ? '' : 'none';
+                    });
                     preserveTtsPitchEnabled = cfg.preserveTtsPitch === true;
                     instantFeedbackEnabled = cfg.instantFeedback === true;
                     feedbackConfig = cfg.feedback || { url: null };
@@ -1064,7 +1071,8 @@
             'uk': { name: 'Українська', voice: 'uk-UA' },
             'fa': { name: 'فارسی', voice: 'fa-IR' },
             'pt-BR': { name: 'Português BR', voice: 'pt-BR' },
-            'zh': { name: '中文', voice: 'zh-CN' }
+            'zh': { name: '中文', voice: 'zh-CN' },
+            'ti': { name: 'ትግርኛ', voice: 'ti-ER' }
         };
 
         const END_LABELS = {
@@ -2536,7 +2544,7 @@
 
         // Listener session persistence follows the backend session lifetime.
         const SESSION_KEY = 'barnaba_listener_session';
-        const SESSION_HOURS = 219000; // 25 years
+        const SESSION_HOURS = 504;
 
         function saveSession(cId, cName, sessionToken = listenerSessionToken) {
             const session = {
@@ -2981,9 +2989,78 @@
                 type: 'subscribe',
                 churchId,
                 language: lang,
-                voiceGender,
+                voiceGender: lang === 'ti' ? 'male' : voiceGender,
                 listenerSessionId: telemetry.sessionId,
+                
+                fromSourceSequence: normalAudioResumeFrom,
             });
+        }
+        var normalAudioResumeFrom = null, normalAudioCurrent = null;
+        var normalAudioWaitTimer = null, normalAudioHeard = null, normalAudioBegun = null, normalAudioSpeech = {};
+        var NORMAL_AUDIO_WAIT = {
+            pl: 'Tłumaczenie startuje, pierwsze zdanie za ok. {s} s',
+            en: 'Translation is starting, first sentence in about {s} s',
+            de: 'Die Übersetzung startet, erster Satz in etwa {s} s',
+            es: 'La traducción está empezando, primera frase en unos {s} s',
+            fr: 'La traduction démarre, première phrase dans environ {s} s',
+            it: 'La traduzione sta partendo, prima frase tra circa {s} s',
+            pt: 'A tradução está a começar, primeira frase dentro de cerca de {s} s',
+            'pt-BR': 'A tradução está começando, primeira frase em cerca de {s} s',
+            ru: 'Перевод начинается, первая фраза примерно через {s} с',
+            uk: 'Переклад починається, перше речення приблизно за {s} с',
+            tr: 'Çeviri başlıyor, ilk cümle yaklaşık {s} sn içinde',
+            sw: 'Tafsiri inaanza, sentensi ya kwanza baada ya takriban sekunde {s}',
+            ar: 'الترجمة تبدأ، الجملة الأولى بعد حوالي {s} ثانية',
+            fa: 'ترجمه در حال شروع است، جمله اول حدود {s} ثانیه دیگر',
+            zh: '翻译即将开始，第一句约 {s} 秒后播放',
+            ti: 'ትርጉም ይጅምር ኣሎ፣ ቀዳማይ ሓረግ ድሕሪ {s} ካልኢት ኣቢሉ',
+        };
+        // 21.11.2026: shown from the first speech Whisper recognized (not at Start, while music plays)
+        // until the first sound of that broadcast; the number counts down to the expected first sentence.
+        function normalAudioSpeechStart(session, remainingMs) {
+            if (!session || !Number.isFinite(remainingMs) || normalAudioSpeech[session]) return;
+            normalAudioSpeech[session] = { from: Date.now(), until: Date.now() + Math.max(0, remainingMs) };
+            normalAudioWaitShow();
+        }
+        function normalAudioWaitShow() {
+            const bar = $('normalAudioWait');
+            const speech = normalAudioBegun && normalAudioSpeech[normalAudioBegun];
+            if (!bar) return;
+            if (!speech || normalAudioBegun === normalAudioHeard) {
+                // A new broadcast without speech yet: no bar, also none left over from the previous one.
+                bar.style.display = 'none';
+                clearInterval(normalAudioWaitTimer);
+                return;
+            }
+            const text = $('normalAudioWaitText');
+            text.dir = RTL_LANGS.has(language) ? 'rtl' : 'ltr';
+            const draw = () => {
+                // Stops at 1 s and waits for the sound; the line fills over the same time.
+                const seconds = Math.max(1, Math.ceil((speech.until - Date.now()) / 1000));
+                text.textContent = (NORMAL_AUDIO_WAIT[language] || NORMAL_AUDIO_WAIT.en)
+                    .replace('{s}', seconds.toLocaleString(language === 'fa' ? 'fa' : 'en'));
+                const span = speech.until - speech.from;
+                $('normalAudioWaitFill').style.width = (span > 0 ? Math.min(100, (Date.now() - speech.from) / span * 100) : 100) + '%';
+            };
+            draw();
+            clearInterval(normalAudioWaitTimer);
+            normalAudioWaitTimer = setInterval(draw, 250);
+            bar.style.display = '';
+        }
+        function normalAudioWait(event) {
+            const bar = $('normalAudioWait');
+            if (!bar) return;
+            if (event.event === 'playing') normalAudioHeard = event.session;
+            if (['playing', 'reset', 'error', 'drained', 'source_drained'].includes(event.event)) {
+                bar.style.display = 'none';
+                clearInterval(normalAudioWaitTimer);
+                normalAudioBegun = null; // A later speech message must not bring the bar back after Stop.
+                return;
+            }
+            // Start of a broadcast (first unit 0); a language switch repeats it and keeps the countdown.
+            if (event.event !== 'begin' || event.sequence !== 0 || !event.session || event.session === normalAudioHeard) return;
+            normalAudioBegun = event.session;
+            normalAudioWaitShow();
         }
 
         function isCurrentLanguageMessage(msg) {
@@ -3004,12 +3081,47 @@
             releaseWakeLock();
             stopTelemetryBeacon();
             stopViz();
+            normalAudioResumeFrom = null;
+            normalAudioPlayer.then(player => player.reset());
         }
 
         // ============================================================
         // Message Handler
         // ============================================================
+        const normalAudioEvents = [];
+        let normalAudioEventIndex = 0;
+        const normalAudioPlayer = import('/normalAudioPlayer.mjs').then(({ createNormalAudioPlayer }) =>
+            createNormalAudioPlayer({
+                audio: ttsAudio,
+                enabled: () => audioOn,
+                active: value => { ttsPlaybackActive = value; },
+                report: event => {
+                    if (event.event === 'playing' || event.event === 'rate') triggerVizActivity();
+                    normalAudioWait(event);
+                    normalAudioEvents.push({ ...event, event_index: ++normalAudioEventIndex });
+                },
+            }));
+        normalAudioPlayer.then(player => { normalAudioCurrent = player; });
+        setInterval(() => {
+            if (!normalAudioEvents.length || ws?.readyState !== WebSocket.OPEN || !authenticated) return;
+            ws.send(JSON.stringify({ type: 'normal_audio_playout', listener_session_id: telemetry.sessionId,
+                events: normalAudioEvents.splice(0, 50), clockSkewMs: clockState.serverSkewMs }));
+        }, 5000);
+        document.body.addEventListener('click', () => normalAudioPlayer.then(player => player.resume()));
+
         function handleMsg(msg) {
+            if (msg.type?.startsWith('normal_audio_')) {
+                if (msg.language !== language) return;
+                if (msg.type === 'normal_audio_notice') {
+                    $('statusBar').style.display = '';
+                    statusText.textContent = String(msg.message || '');
+                    return;
+                }
+                if (msg.type === 'normal_audio_speech') { normalAudioSpeechStart(msg.session, msg.remainingMs); return; }
+                if (msg.type === 'normal_audio_begin') normalAudioSpeechStart(msg.session, msg.speechRemainingMs);
+                normalAudioPlayer.then(player => player.handle(msg));
+                return;
+            }
             switch(msg.type) {
                 case 'welcome':
                     if (Array.isArray(msg.churches)) {
@@ -3258,6 +3370,10 @@
             if (language && language !== lang && progressiveQueue) {
                 progressiveQueue.cancelForLanguageChange?.();
                 progressiveQueue.resetForNewEpoch('superseded_candidate');
+            }
+            if (language && language !== lang) {
+                normalAudioResumeFrom = normalAudioCurrent?.position() ?? null;
+                normalAudioPlayer.then(player => player.reset());
             }
             language = lang;
             resetLanguagePlayback();

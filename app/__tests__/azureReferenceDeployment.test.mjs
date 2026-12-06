@@ -69,8 +69,8 @@ describe('Azure reference deployment contract', () => {
     expect(script).toContain("value: '${whisper.id} ${gateway.id}'");
     expect(script).toContain('/stop?api-version=');
     expect(script).toMatch(/dependsOn: \[\s+controlWhisperRole\s+controlGatewayRole\s+\]/);
-    // No forceUpdateTag: a redeploy with a new password must not stop a running service.
-    expect(script).not.toContain('forceUpdateTag');
+    // A new release runs the stop step after replacing the images.
+    expect(script).toContain('forceUpdateTag: imageTag');
   });
 
   it('keeps Whisper internal while exposing gateway and control-plane over HTTPS', () => {
@@ -86,7 +86,9 @@ describe('Azure reference deployment contract', () => {
 
   it('builds all images remotely and rejects abbreviated source tags', () => {
     expect(buildImages).toContain("[ValidatePattern('^[0-9a-f]{40}$')]");
-    expect(buildImages.match(/'acr', 'build'/g)).toHaveLength(4);
+    expect(buildImages.match(/'acr', 'build'/g)).toHaveLength(5);
+    expect(buildImages).toContain('if ($AcceptMmsNonCommercial)');
+    expect(buildImages).toContain('ACCEPT_MMS_NONCOMMERCIAL=true');
     expect(buildImages).toContain('WHISPER_BASE_IMAGE=$baseImage');
     expect(buildImages).toContain('status --porcelain --untracked-files=all');
     expect(buildImages).toContain('$sourceHead -cne $ImageTag');
@@ -94,24 +96,30 @@ describe('Azure reference deployment contract', () => {
     expect(buildImages).not.toMatch(/\bdocker\s+(build|compose|run)\b/i);
   });
 
-  it('ships no example credentials except the documented starter password', () => {
+  it('requires private operator credentials from the first deployment', () => {
     const parameters = exampleParameters.parameters;
     for (const name of [
       'azureOpenAiKey',
       'azureSpeechKey',
       'accessPin',
+      'broadcasterPassword',
       'churchesConfigJson',
     ]) {
       expect(parameters[name].value, name).toBe('');
     }
-    // The starter password is public: docs/GETTING_STARTED.md prints it and tells the
-    // operator to change it after the first start. The template must still accept it.
-    // gettingStartedGuide.test.mjs checks that the guide prints this same value.
-    expect(parameters.broadcasterPassword.value.length).toBeGreaterThanOrEqual(13);
-    expect(parameters.broadcasterPassword.value).not.toMatch(/^__[A-Z_]+__$/);
     expect(apps).toContain('@minLength(6)');
     expect(apps).toContain('@maxLength(6)');
     expect(apps).toContain('@minLength(13)');
+  });
+
+  it('enables the 2.0 path in both services and gates the optional voice', () => {
+    expect(apps.match(/name: 'BARNABA_AUDIO_VARIANT', value: 'B'/g)).toHaveLength(2);
+    expect(apps).toContain("name: 'AUTH_COOKIE_MAX_AGE_SECONDS', value: '1814400'");
+    expect(apps).toContain("name: 'CONTROL_COOKIE_MAX_AGE_SECONDS', value: '1814400'");
+    expect(apps.match(/name: 'MMS_TTS_ENABLED', value: string\(enableMmsTigrinya\)/g)).toHaveLength(2);
+    expect(apps).toContain("param enableMmsTigrinya bool = false");
+    expect(apps).toContain("], enableMmsTigrinya ? [");
+    expect(apps).toContain('barnaba-mms-tigrinya:${imageTag}');
   });
 
   it('keeps listener feedback on its own Azure Files share with a single control-plane writer', () => {

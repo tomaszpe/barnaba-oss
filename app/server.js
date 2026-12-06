@@ -30,6 +30,99 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import fs from 'fs';
 import crypto from 'crypto';
+import { normalAudioConfig, createNormalAudioGateway, SourceBusyError } from './normalAudioGateway.js';
+import { createNormalAudioProvider } from './normalAudioProvider.js';
+import { buildSystemPrompt as normalAudioSystemFor } from './translationService.js';
+import { checkLiturgicalCache as normalAudioLiturgyLookup, getCategories as normalAudioPhraseCategories,
+    getPhrasesByCategory as normalAudioPhrasesIn } from './cacheService.js';
+import { normalizeSwissGerman as normalAudioSwissGerman } from './glossary/glossaryService.js';
+import { synthesizeTigrinya } from './tigrinyaSpeech.js';
+import { synthesizeSpeech as normalAudioSpeak } from './ttsService.js';
+
+const normalAudioSettings = normalAudioConfig();
+const normalAudioProvider = normalAudioSettings.enabled ? createNormalAudioProvider({
+    apiKey: process.env.AZURE_OPENAI_KEY,
+    speechKey: process.env.AZURE_SPEECH_KEY,
+    log: event => evalLog(event),
+    speakOther: (text, language, gender) => language === 'ti' ? synthesizeTigrinya(text) : normalAudioSpeak(text, language, gender),
+}) : null;
+// The existing path: Swiss German normalized, then the approved phrase memory. A whole unit equal to a
+// phrase takes the approved translation; a phrase inside a longer unit becomes a requirement for the model.
+function normalAudioLiturgy(text, language) {
+    const hit = normalAudioLiturgyLookup(normalAudioSwissGerman(String(text ?? '')), language);
+    if (!hit) return null;
+    let german = null;
+    for (const category of normalAudioPhraseCategories()) for (const phrase of normalAudioPhrasesIn(category)) {
+        if (phrase.id === hit.phraseId) german = phrase.de;
+    }
+    return { phrase: hit.phraseId, german, translation: hit.text, match: hit.matchType,
+        whole: hit.matchType === 'exact' || hit.matchType === 'normalized' };
+}
+function normalAudioApproved(hints) {
+    const lines = hints.filter(hint => hint.german).map(hint => `- German: ${JSON.stringify(hint.german)} -> approved: ${JSON.stringify(hint.translation)}`);
+    return lines.length ? '\nApproved liturgical renderings. When a segment contains one of these phrases or a part of it, use the approved wording for that part:\n' + lines.join('\n') : '';
+}
+// Sermon preparation uploaded in the panel (ev10, decision Tomasz 17.11.2026): as in the existing path,
+// its first 100 words, here in every request. Nothing is added while no preparation is uploaded.
+function normalAudioSermon(church) {
+    const text = state.sermonContext.get(church)?.text;
+    const preview = String(text ?? '').split(/\s+/).filter(Boolean).slice(0, 100).join(' ');
+    return preview ? '\nSermon preparation by the preacher, background for names, Bible references and terms only. '
+        + 'Never translate, quote or add it to the translations: ' + JSON.stringify(preview) : '';
+}
+// admin latency chart for variant B. `${session}:${unit}` -> latency transaction,
+// so the phone's first 'playing' event of a unit completes True E2E.
+const normalAudioLatencyTx = new Map();
+function normalAudioLatency(church, measurement) {
+    const tx = startLatencyTracking(church, measurement.capturedAtMs, measurement.receivedAtMs);
+    completeLatencyTracking(tx);
+    normalAudioLatencyTx.set(`${measurement.session}:${measurement.unit}`, tx);
+    if (normalAudioLatencyTx.size > 500) normalAudioLatencyTx.delete(normalAudioLatencyTx.keys().next().value);
+}
+const normalAudio = normalAudioSettings.enabled ? createNormalAudioGateway({
+    config: normalAudioSettings,
+    translate: (request, language, hints = [], options = {}) => {
+        const approved = normalAudioApproved(hints) + normalAudioSermon(options.church);
+        // Polish keeps the accepted request byte for byte unless an approved phrase applies.
+        // varied: the one repeat after a repetition loop (temperature 0.3).
+        if (language === 'pl') return normalAudioProvider.translate(request, { approved, varied: options.varied });
+        return normalAudioProvider.translate(request, { varied: options.varied, target: { language, approved,
+            system: normalAudioSystemFor(language, options.church),
+            task: language === 'de'
+                ? 'Clean the frozen German SEGMENTS: correct speech recognition errors only, keep standard German, do not translate.'
+                : `Translate the frozen German SEGMENTS into ${LANGUAGE_NAMES[language] || language}.` } });
+    },
+    liturgy: normalAudioLiturgy,
+    synthesize: (text, gender, language) => normalAudioProvider.synthesize(text, gender, { language }),
+    // Same as the existing path: one synthesis per voice chosen by the open listeners of the language.
+    voices: (church, language) => language === 'ti' ? ['male'] : getActiveGendersForLanguage(church, language),
+    // Languages with an open phone or panel recorder. Polish follows the same rules as every other
+    // language (ev9, decision Tomasz 17.11.2026): no lane while nobody listens to it.
+    languages: church => [...(state.subscriptions.get(church) ?? new Map())]
+        .filter(([language, clients]) => config.targetLanguages.includes(language) &&
+            [...clients].some(client => client.readyState === WebSocket.OPEN))
+        .map(([language]) => language),
+    publish: (church, message, byVoice) => {
+        const subscriptions = state.subscriptions.get(church) ?? new Map();
+        for (const language of message.language ? [message.language] : [...subscriptions.keys()]) {
+            for (const client of subscriptions.get(language) ?? []) {
+                if (client.readyState !== WebSocket.OPEN) continue;
+                if (!byVoice) { client.send(JSON.stringify({ ...message, language })); continue; }
+                const chosen = state.clientVoiceGenders.get(client) || 'male';
+                const voice = byVoice[chosen] ? chosen : message.voice;
+                client.send(JSON.stringify({ ...message, language, voice, audioBase64: byVoice[voice] }));
+            }
+        }
+    },
+    // errors also go to the container console (Azure logs); the evaluation log is lost on restart.
+    log: event => {
+        if (/error/.test(event.stage)) console.warn('[NORMAL_AUDIO]', JSON.stringify(event));
+        return evalLog(event);
+    },
+    latency: normalAudioLatency,
+    // The reference deployment exposes Whisper only inside the Container Apps environment.
+}) : null;
+
 import qualityTracker from './qualityTracker.js';
 import { cleanupQaReplay, decodeQaChunkKey, renderQaReplay } from './qaReplayRenderer.js';
 import {
@@ -930,7 +1023,7 @@ const config = {
         key: process.env.AZURE_OPENAI_KEY,
         endpoint: process.env.AZURE_OPENAI_ENDPOINT,
     },
-    targetLanguages: ['ar', 'de', 'en', 'es', 'fr', 'it', 'pl', 'pt', 'ru', 'sw', 'tr', 'uk', 'fa', 'pt-BR', 'zh'],
+    targetLanguages: ['ar', 'de', 'en', 'es', 'fr', 'it', 'pl', 'pt', 'ru', 'sw', 'tr', 'uk', 'fa', 'pt-BR', 'zh', ...(process.env.MMS_TTS_ENABLED === 'true' ? ['ti'] : [])],
     languageNames: {
         'ar': 'العربية',
         'de': 'Deutsch',
@@ -946,7 +1039,8 @@ const config = {
         'uk': 'Українська',
         'fa': 'فارسی',
         'pt-BR': 'Português BR',
-        'zh': '中文'
+        'zh': '中文',
+        'ti': 'ትግርኛ'
     },
     // Whisper Auto-Shutdown Configuration (05.02.2026)
     // Automatically stops Whisper container after inactivity to save costs
@@ -1889,7 +1983,7 @@ const AUTH_COOKIE_NAME = 'barnaba_session';
 const ADMIN_COOKIE_NAME = 'barnaba_admin_session';
 const CONFIG_SESSION_MAX_AGE_SECONDS = Math.max(
     300,
-    Number.parseInt(process.env.AUTH_COOKIE_MAX_AGE_SECONDS || String(12 * 60 * 60), 10) || (12 * 60 * 60)
+    Number.parseInt(process.env.AUTH_COOKIE_MAX_AGE_SECONDS || '1814400', 10) || 1814400
 );
 const adminSessions = new Map();
 
@@ -3004,6 +3098,7 @@ app.get('/api/control/config', (req, res) => {
     // revalidated 304 from any intermediary would be indistinguishable from a fresh read.
     res.set('Cache-Control', 'no-store');
     res.json({
+        tigrinyaEnabled: process.env.MMS_TTS_ENABLED === 'true',
         preserveTtsPitch: config.clientFeatures.preserveTtsPitch,
         instantFeedback: config.clientFeatures.instantFeedback,
         feedback: {
@@ -4084,6 +4179,27 @@ async function handleMessage(ws, message, clientState) {
         case 'speech_text':
             await handleSpeechText(ws, message, clientState);
             break;
+        // the panel asks before each recording whether the previous one has finished.
+        case 'recording_start': {
+            if (!requireBroadcasterClient(ws, clientState)) break;
+            const ready = !normalAudio?.handles(clientState.churchId) ||
+                normalAudio.recordingState(clientState.churchId, ws) === 'ready';
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'recording_state', ready }));
+            break;
+        }
+        case 'capture_info': {
+            if (!requireBroadcasterClient(ws, clientState) || !normalAudio?.handles(clientState.churchId)) break;
+            const reported = message.settings && typeof message.settings === 'object' ? message.settings : {};
+            const flag = value => typeof value === 'boolean' ? value : null;
+            const number = value => Number.isFinite(value) ? value : null;
+            evalLog({ stage: 'normal_audio_capture_info', churchId: clientState.churchId,
+                source: message.source === 'line-in' ? 'line-in' : 'mic',
+                label: String(message.label ?? '').slice(0, 120),
+                echoCancellation: flag(reported.echoCancellation), noiseSuppression: flag(reported.noiseSuppression),
+                autoGainControl: flag(reported.autoGainControl), sampleRate: number(reported.sampleRate),
+                channelCount: number(reported.channelCount) });
+            break;
+        }
 
         // Phase 1: Whisper ASR audio streaming
         case 'audio_chunk':
@@ -4107,6 +4223,37 @@ async function handleMessage(ws, message, clientState) {
             break;
 
         // Clock synchronization (NTP-lite)
+        case 'normal_audio_playout': {
+            if (!normalAudio?.handles(clientState.churchId) || !clientState.authenticated ||
+                clientState.type !== 'client' || !config.targetLanguages.includes(clientState.language ?? clientState.normalAudioLanguage) ||
+                !Array.isArray(message.events) || message.events.length > 50) break;
+            const allowed = new Set(['begin', 'rate', 'playing', 'ended', 'waiting', 'ready',
+                'source_drained', 'drained', 'duplicate_ignored', 'gesture_required', 'error',
+                'unrecognized_session', 'resume_blocked', 'replay_stopped', 'interrupted', 'reset']);
+            for (const event of message.events) {
+                if (!normalAudio.acceptsTelemetry(clientState.churchId, event.session) ||
+                    !allowed.has(event.event) || !Number.isSafeInteger(event.event_index) ||
+                    event.event_index <= (clientState.normalAudioEventIndex || 0)) continue;
+                const missingEvents = event.event_index - (clientState.normalAudioEventIndex || 0) - 1;
+                clientState.normalAudioEventIndex = event.event_index;
+                const values = {};
+                for (const key of ['at_ms', 'perf_ms', 'sequence', 'source_start_ms', 'sourceOriginMs',
+                    'clockUncertaintyMs', 'media_ms', 'duration_ms', 'depth', 'rate', 'unitCount', 'units']) {
+                    values[key] = Number.isFinite(event[key]) ? event[key] : null;
+                }
+                evalLog({ stage: 'normal_audio_playout', churchId: clientState.churchId,
+                    listener: clientState.listenerSessionId || null, session: event.session, language: clientState.language ?? clientState.normalAudioLanguage,
+                    event: event.event, event_index: event.event_index, missingEvents,
+                    serverReceivedMs: Date.now(), listenerClockSkewMs:
+                        Number.isFinite(message.clockSkewMs) ? message.clockSkewMs : null, ...values });
+                // playback start on a phone with a synchronized clock = True E2E (first phone counts).
+                if (event.event === 'playing' && Number.isFinite(event.at_ms) && clientState.clockSync?.synced) {
+                    const tx = normalAudioLatencyTx.get(`${event.session}:${event.id}`);
+                    if (tx) recordListenerAck(tx, event.at_ms - clientState.clockSync.offset);
+                }
+            }
+            break;
+        }
         case 'clock_sync_ack':
             handleClockSyncAck(ws, message, clientState);
             break;
@@ -4391,7 +4538,8 @@ async function handleAuthenticateBroadcaster(ws, message, clientState) {
         type: 'authenticated',
         role: 'broadcaster',
         churchId,
-        churchName
+        churchName,
+        captureSampleRate: normalAudio?.handles(churchId) ? 16000 : null
     }));
 
     broadcastToAll({ type: 'church_online', churchId, name: churchName });
@@ -4484,12 +4632,17 @@ function handleNodeRegister(ws, message, clientState) {
 
     console.log(`[DEBUG] Churches after registration:`, [...state.churches.keys()]);
 
-    ws.send(JSON.stringify({ type: 'registered', churchId, name: churchName }));
+    ws.send(JSON.stringify({ type: 'registered', churchId, name: churchName,
+        captureSampleRate: normalAudio?.handles(churchId) ? 16000 : null }));
     broadcastToAll({ type: 'church_online', churchId, name: churchName });
 }
 
 async function handleSpeechText(ws, message, clientState) {
     if (!requireBroadcasterClient(ws, clientState)) return;
+    if (normalAudio?.handles(clientState.churchId)) {
+        ws.send(JSON.stringify({ type: 'transcription_error', error: 'The live audio stream requires binary PCM microphone frames.' }));
+        return;
+    }
 
     const { text, isFinal } = message;
     const churchId = clientState.churchId;
@@ -4529,6 +4682,10 @@ async function handleSpeechText(ws, message, clientState) {
  */
 async function handleAudioChunk(ws, message, clientState) {
     if (!requireBroadcasterClient(ws, clientState)) return;
+    if (normalAudio?.handles(clientState.churchId)) {
+        ws.send(JSON.stringify({ type: 'transcription_error', error: 'The live audio stream requires binary PCM microphone frames.' }));
+        return;
+    }
     if (!whisperEnabled) return;
 
     const { audio, isFinal } = message;
@@ -4620,6 +4777,20 @@ async function handleBinaryPCMAudio(ws, data, clientState) {
 
     const churchId = clientState.churchId;
     if (!churchId) return;
+
+    if (normalAudio?.handles(churchId)) {
+        try { await normalAudio.feed(churchId, ws, data, clientState.clockSync); }
+        catch (error) {
+            const busy = error instanceof SourceBusyError;
+            // every refused packet is visible in Azure logs (no audio content, only its size).
+            console.warn(`[NORMAL_AUDIO] packet rejected church=${churchId} bytes=${data.length} reason=${error.message}`);
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({
+                type: 'transcription_error', error: busy ? 'Previous recording is still finishing; audio packet rejected'
+                    : 'Audio session failed; inspect the gateway logs',
+            }));
+        }
+        return; // This source is owned solely by the accepted algorithm, never LocalAgreement/fallback.
+    }
 
     try {
         // Parse binary format: [4B flags][4B sample_rate][optional 8B capturedAt][Float32 samples]
@@ -6565,7 +6736,7 @@ function handleSubscribe(ws, message, clientState) {
 
     // Store voice gender preference for server-side TTS
     if (voiceGender === 'male' || voiceGender === 'female') {
-        state.clientVoiceGenders.set(ws, voiceGender);
+        state.clientVoiceGenders.set(ws, language === 'ti' ? 'male' : voiceGender);
     }
 
     const count = churchSubs.get(language).size;
@@ -6582,6 +6753,14 @@ function handleSubscribe(ws, message, clientState) {
         language,
         languageName: config.languageNames[language]
     }));
+
+    if (normalAudio?.handles(churchId)) {
+        // fromSourceSequence: the sentence the phone was playing before a language switch (ev8).
+        clientState.normalAudioLanguage = language;
+        const handshake = normalAudio.listenerHandshake(churchId, language,
+            Number.isSafeInteger(message.fromSourceSequence) ? message.fromSourceSequence : null);
+        if (handshake) ws.send(JSON.stringify(handshake));
+    }
 
     // Send current Smooth Mode state to newly subscribed listener (26.01.2026)
     if (config.smoothMode.enabled && state.smoothPhases.has(churchId)) {
@@ -6697,6 +6876,16 @@ function handleUnsubscribeRecording(ws, clientState) {
 }
 
 function handleDisconnect(ws, clientState) {
+    if (normalAudio?.handles(clientState.churchId) && clientState.type === 'node') {
+        const churchId = clientState.churchId;
+        void normalAudio.close(churchId, ws).finally(() => {
+            if (state.churches.get(churchId)?.ws === ws) {
+                state.churches.delete(churchId);
+                broadcastToChurch(churchId, { type: 'church_offline', churchId });
+            }
+        });
+        return; // Drain the owned source exactly once; do not run legacy disconnect ASR.
+    }
     if (clientState.type === 'node' && clientState.churchId) {
         const churchId = clientState.churchId;
         const audioGeneration = clientState.audioGeneration || 0;

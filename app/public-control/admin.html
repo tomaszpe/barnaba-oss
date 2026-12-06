@@ -1940,6 +1940,7 @@
             try {
                 const res = await fetchWithTimeout('/api/control/config', {}, 5000);
                 const cfg = await res.json();
+                window.tigrinyaEnabled = cfg.tigrinyaEnabled === true;
                 gatewayUrl = cfg.gatewayUrl;
                 gatewayWsUrl = gatewayUrl.replace('https://', 'wss://').replace('http://', 'ws://') + '/ws';
                 console.log('[Broadcaster] Gateway URL:', gatewayUrl);
@@ -1957,14 +1958,8 @@
         const BC_PING_INTERVAL_MS = 30000; // 30s keepalive (Azure idle timeout = 4min)
         let bcIsRecording = false;
         let bcWhisperReady = false;
-        let bcAudioContext = null;
-        let bcAudioWorkletNode = null;
-        let bcAudioStream = null;
-        let bcMonitorGainNode = null;
-        let bcAudioSource = null;
+        let bcMonitorGainNode = null;   // monitor volume of the current recording (bcRec.gain)
         let bcIsMonitorEnabled = false;
-        let bcAccumulatedSamples = [];
-        let bcAudioChunkTimer = null;
         const BC_TARGET_SAMPLE_RATE = 16000;
         const BC_AUDIO_CHUNK_INTERVAL_MS = 2000;
 
@@ -2093,9 +2088,12 @@
             }
 
             bcLog('Connecting to Gateway...');
-            bcWs = new WebSocket(gatewayWsUrl);
+            // handlers of an older connection must not change the current one.
+            const ws = new WebSocket(gatewayWsUrl);
+            bcWs = ws;
 
-            bcWs.onopen = () => {
+            ws.onopen = () => {
+                if (bcWs !== ws) return;
                 bcStatusDot.className = 'status-dot connected';
                 bcStatusText.textContent = 'Connected';
                 bcConnectBtn.textContent = '🔌 Disconnect';
@@ -2119,17 +2117,31 @@
                 }));
             };
 
-            bcWs.onmessage = e => {
+            ws.onmessage = e => {
+                if (bcWs !== ws) return;
                 const msg = JSON.parse(e.data);
                 switch (msg.type) {
+                    // answer the gateway clock probes (as the phone does), so the gateway
+                    // knows when the panel recorded each sentence (Upload and True E2E on the chart).
+                    case 'clock_sync':
+                        if (Number.isFinite(msg.serverTime) && bcWs?.readyState === WebSocket.OPEN)
+                            bcWs.send(JSON.stringify({ type: 'clock_sync_ack', serverTime: msg.serverTime, clientTime: Date.now() }));
+                        break;
                     case 'authenticated':
+                        window.normalAudioCaptureRate = msg.captureSampleRate === 16000 ? 16000 : null;
                         bcLog(`Authenticated as ${msg.churchName}`, 'success');
                         bcSpeechSection.style.display = 'block';
                         bcCheckWhisperStatus();
+                        if (bcRec && bcRec.state === 'recording') bcAskGatewayReady(bcRec); // after a reconnect
+                        break;
+                    case 'recording_state':
+                        if (bcRec) bcOnGatewayState(bcRec, msg.ready === true);
                         break;
                     case 'auth_error':
                         bcLog(`Auth failed: ${msg.error}`, 'error');
-                        bcDisconnect();
+                        // This connection no longer accepts audio: stop without sending the end of recording.
+                        if (bcRec) bcRec.gatewayLost = true;
+                        bcDisconnect().then(() => {
                         // Auto re-authenticate if session expired (gateway restarted)
                         if (msg.error === 'Invalid session' && churchData) {
                             if (masterPassword) {
@@ -2145,11 +2157,14 @@
                                 });
                             }
                         }
+                        });
                         break;
                     case 'registered':
+                        window.normalAudioCaptureRate = msg.captureSampleRate === 16000 ? 16000 : null;
                         bcLog(`Registered: ${msg.name}`, 'success');
                         bcSpeechSection.style.display = 'block';
                         bcCheckWhisperStatus();
+                        if (bcRec && bcRec.state === 'recording') bcAskGatewayReady(bcRec);
                         break;
                     case 'transcription':
                         bcSpeechBox.innerHTML = '';
@@ -2165,13 +2180,16 @@
                 }
             };
 
-            bcWs.onerror = () => {
+            ws.onerror = () => {
                 // Suppress default error logging — onclose handles reconnect
             };
 
-            bcWs.onclose = (event) => {
+            ws.onclose = (event) => {
+                if (bcWs !== ws) return;
                 if (bcPingInterval) { clearInterval(bcPingInterval); bcPingInterval = null; }
                 bcWs = null;
+                // A new connection is a new gateway source: ask again before sending the kept audio.
+                if (bcRec) { bcRec.gatewayReady = false; bcRec.asks = 0; }
 
                 // Intentional disconnect (user clicked Disconnect)
                 if (bcReconnectAttempts < 0) {
@@ -2205,8 +2223,10 @@
             };
         }
 
-        function bcDisconnect() {
-            bcStopRecording();
+        // the recording is finished (last samples and one final packet) before the socket closes.
+        async function bcDisconnect() {
+            if (bcReconnectTimer) { clearTimeout(bcReconnectTimer); bcReconnectTimer = null; }
+            await bcStopRecording();
             if (bcReconnectTimer) { clearTimeout(bcReconnectTimer); bcReconnectTimer = null; }
             if (bcPingInterval) { clearInterval(bcPingInterval); bcPingInterval = null; }
             bcReconnectAttempts = -1; // Signal intentional disconnect to onclose
@@ -2252,10 +2272,33 @@
         }
 
         // Recording (AudioWorklet PCM)
+        // each recording owns its audio graph, buffer and final flag. A late
+        // message of an older recording can no longer mark a newer one as finished (DEMO 24.11).
+        // Before sending, the panel asks the gateway whether the previous recording has finished; the
+        // audio recorded meanwhile is kept and sent afterwards.
+        const BC_PACKET_SECONDS = 2;          // the gateway refuses packets over 4 s
+        const BC_MAX_BUFFER_SECONDS = 60;     // audio kept while the gateway is busy or the connection is down
+        const BC_FLUSH_TIMEOUT_MS = 1500;     // wait for the last samples of the audio processor
+        const BC_READY_RETRY_MS = 1000;
+        const BC_READY_WAIT_MS = 30000;       // on Stop, wait this long for the previous recording to finish
+        let bcRec = null;
+        let bcRecSeq = 0;
+
+        function bcRecCancelled(rec) {
+            if (bcRec !== rec || rec.state !== 'starting') throw Error('Recording start cancelled');
+        }
+
         async function bcStartRecording() {
+            if (bcRec) return; // a recording is starting, running or stopping
+            const rec = { id: ++bcRecSeq, state: 'starting', samples: [], rate: BC_TARGET_SAMPLE_RATE,
+                gatewayReady: false, gatewayLost: false, answered: false, asks: 0, waitShown: false,
+                readyTimer: null, timer: null, flushed: null, flushedSeen: false, stopping: null,
+                droppedLogged: false, ctx: null, stream: null, source: null, gain: null, node: null };
+            bcRec = rec;
+            bcStartBtn.disabled = true;
             try {
                 const isLineIn = localStorage.getItem('barnaba_audio_source') === 'line-in';
-                bcAudioStream = await navigator.mediaDevices.getUserMedia({
+                const stream = await navigator.mediaDevices.getUserMedia({
                     audio: {
                         channelCount: 1,
                         echoCancellation: !isLineIn,
@@ -2263,45 +2306,45 @@
                         autoGainControl: !isLineIn
                     }
                 });
+                rec.stream = stream;
+                bcRecCancelled(rec);
                 bcLog(`Audio source: ${isLineIn ? 'Line-In (processing disabled)' : 'Microphone'}`, 'info');
+                try {
+                    const bcTrack = stream.getAudioTracks()[0];
+                    const bcTrackSettings = bcTrack.getSettings();
+                    bcLog(`Capture: ${bcTrack.label}; echo=${bcTrackSettings.echoCancellation} noise=${bcTrackSettings.noiseSuppression} agc=${bcTrackSettings.autoGainControl} ${bcTrackSettings.sampleRate}Hz ${bcTrackSettings.channelCount}ch`, 'info');
+                    if (bcWs && bcWs.readyState === WebSocket.OPEN) bcWs.send(JSON.stringify({ type: 'capture_info',
+                        source: isLineIn ? 'line-in' : 'mic', label: bcTrack.label, settings: bcTrackSettings }));
+                } catch (error) { bcLog('Capture info unavailable: ' + error.message, 'error'); }
 
-                bcAudioContext = new AudioContext();
-                bcLog(`Native sample rate: ${bcAudioContext.sampleRate}Hz`, 'info');
+                rec.ctx = window.normalAudioCaptureRate ? new AudioContext({ sampleRate: 16000 }) : new AudioContext();
+                if (window.normalAudioCaptureRate && rec.ctx.sampleRate !== 16000) throw Error('Live audio requires 16 kHz microphone capture');
+                rec.rate = rec.ctx.sampleRate;
+                bcLog(`Native sample rate: ${rec.rate}Hz`, 'info');
 
                 try {
-                    await bcAudioContext.audioWorklet.addModule('pcm-recorder-processor.js');
+                    await rec.ctx.audioWorklet.addModule('pcm-recorder-processor.js');
                 } catch (e) {
-                    bcLog('AudioWorklet not supported', 'error');
-                    return;
+                    throw Error('AudioWorklet not supported');
                 }
+                bcRecCancelled(rec);
 
-                bcAudioSource = bcAudioContext.createMediaStreamSource(bcAudioStream);
+                rec.source = rec.ctx.createMediaStreamSource(stream);
+                rec.gain = rec.ctx.createGain();
+                rec.gain.gain.value = bcIsMonitorEnabled ? (bcMonitorVolumeEl.value / 100) : 0;
+                rec.gain.connect(rec.ctx.destination);
+                bcMonitorGainNode = rec.gain;
 
-                bcMonitorGainNode = bcAudioContext.createGain();
-                bcMonitorGainNode.gain.value = bcIsMonitorEnabled ? (bcMonitorVolumeEl.value / 100) : 0;
-                bcMonitorGainNode.connect(bcAudioContext.destination);
-
-                bcAudioWorkletNode = new AudioWorkletNode(bcAudioContext, 'pcm-recorder', {
+                rec.node = new AudioWorkletNode(rec.ctx, 'pcm-recorder', {
                     processorOptions: { bufferSize: 4096 }
                 });
+                rec.node.port.onmessage = (event) => bcOnWorkletMessage(rec, event.data);
+                rec.source.connect(rec.node);
+                rec.source.connect(rec.gain);
 
-                bcAudioWorkletNode.port.onmessage = (event) => {
-                    const msg = event.data;
-                    if (msg.type === 'ready') {
-                        bcLog('AudioWorklet processor ready', 'success');
-                    } else if (msg.type === 'audio') {
-                        bcAccumulatedSamples.push(...msg.samples);
-                    } else if (msg.type === 'flushed') {
-                        bcSendAccumulatedAudio(true);
-                    }
-                };
-
-                bcAudioSource.connect(bcAudioWorkletNode);
-                bcAudioSource.connect(bcMonitorGainNode);
-
-                bcAudioChunkTimer = setInterval(() => {
-                    bcSendAccumulatedAudio(false);
-                }, BC_AUDIO_CHUNK_INTERVAL_MS);
+                rec.state = 'recording';
+                rec.timer = setInterval(() => bcSendRecordingAudio(rec, false), BC_AUDIO_CHUNK_INTERVAL_MS);
+                bcAskGatewayReady(rec);
 
                 bcMonitorControl.style.display = 'flex';
                 $('srcMicBtn').disabled = true;
@@ -2311,75 +2354,165 @@
                 bcStatusText.textContent = 'Recording...';
                 bcStartBtn.style.display = 'none';
                 bcStopBtn.style.display = 'block';
+                bcStopBtn.disabled = false;
                 bcSpeechBox.innerHTML = '<span class="partial">Recording PCM audio for Whisper...</span>';
                 bcLog('Recording started (PCM)', 'success');
                 bcStartLatencyTracking();
 
             } catch (error) {
-                bcLog('Microphone access denied: ' + error.message, 'error');
+                if (rec.stopping) { bcReleaseRecording(rec); return; } // Stop or Disconnect during the start
+                bcLog('Recording could not start: ' + error.message, 'error');
+                bcReleaseRecording(rec);
+                if (bcRec === rec) bcRec = null;
+                bcResetRecordingUi();
             }
         }
 
-        // Send accumulated audio via WebSocket (binary v2 format)
-        function bcSendAccumulatedAudio(isFinal) {
-            if (bcAccumulatedSamples.length === 0 && !isFinal) return;
-            if (!bcWs || bcWs.readyState !== WebSocket.OPEN) return;
-
-            const samples = new Float32Array(bcAccumulatedSamples);
-            bcAccumulatedSamples = [];
-
-            const actualSampleRate = bcAudioContext ? bcAudioContext.sampleRate : BC_TARGET_SAMPLE_RATE;
-
-            // v3 format: 16-byte header (flags + sample_rate + capturedAt)
-            const flagsValue = (isFinal ? 1 : 0) | 2;  // bit 1 = v3 timestamp present
-            const buffer = new ArrayBuffer(16 + samples.length * 4);
-            const view = new DataView(buffer);
-            view.setUint32(0, flagsValue, true);
-            view.setUint32(4, actualSampleRate, true);
-            view.setFloat64(8, Date.now(), true);  // capturedAt timestamp
-
-            const floatView = new Float32Array(buffer, 16);
-            floatView.set(samples);
-
-            bcWs.send(buffer);
-
-            if (samples.length > 0) {
-                const durationMs = (samples.length / actualSampleRate * 1000).toFixed(0);
-                bcLog(`Sent ${samples.length} samples @ ${actualSampleRate}Hz (${durationMs}ms)${isFinal ? ' [FINAL]' : ''}`);
+        function bcOnWorkletMessage(rec, msg) {
+            if (msg.type === 'ready') {
+                bcLog('AudioWorklet processor ready', 'success');
+            } else if (msg.type === 'audio') {
+                // After 'flushed' the processor keeps capturing until it is disconnected: not part of this recording.
+                if (rec.flushedSeen || (rec.state !== 'recording' && rec.state !== 'stopping')) return;
+                for (let i = 0; i < msg.samples.length; i++) rec.samples.push(msg.samples[i]);
+                const over = rec.samples.length - BC_MAX_BUFFER_SECONDS * rec.rate;
+                if (over > 0) {
+                    rec.samples.splice(0, over);
+                    if (!rec.droppedLogged) bcLog(`Gateway not reachable for ${BC_MAX_BUFFER_SECONDS} s: oldest audio dropped`, 'error');
+                    rec.droppedLogged = true;
+                }
+            } else if (msg.type === 'flushed') {
+                rec.flushedSeen = true;
+                if (rec.flushed) rec.flushed();
             }
+        }
+
+        // Ask the gateway (again every second) whether this recording may send audio.
+        function bcAskGatewayReady(rec) {
+            clearTimeout(rec.readyTimer);
+            if (bcRec !== rec || rec.gatewayReady || rec.gatewayLost) return;
+            if (bcWs && bcWs.readyState === WebSocket.OPEN) {
+                // A gateway without this message never answers: after 3 unanswered requests send anyway.
+                if (++rec.asks > 3 && !rec.answered) {
+                    rec.gatewayReady = true;
+                    bcLog('Gateway does not confirm the recording start; sending audio anyway', 'error');
+                    return;
+                }
+                bcWs.send(JSON.stringify({ type: 'recording_start' }));
+            }
+            rec.readyTimer = setTimeout(() => bcAskGatewayReady(rec), BC_READY_RETRY_MS);
+        }
+
+        function bcOnGatewayState(rec, ready) {
+            rec.answered = true;
+            if (ready) {
+                if (rec.gatewayReady) return;
+                rec.gatewayReady = true;
+                clearTimeout(rec.readyTimer);
+                if (rec.waitShown) bcLog('Previous recording finished, sending audio', 'success');
+                if (rec.state === 'recording') bcStatusText.textContent = 'Recording...';
+            } else if (!rec.waitShown) {
+                rec.waitShown = true;
+                bcLog('Waiting for the previous recording to finish (new audio is kept)...', 'info');
+                if (rec.state === 'recording') bcStatusText.textContent = 'Recording (waiting for previous)...';
+            }
+        }
+
+        // Send this recording's audio via WebSocket (binary v3 format), in packets of at most 2 s.
+        // Returns false when nothing could be sent (gateway busy or connection down); the audio stays buffered.
+        function bcSendRecordingAudio(rec, isFinal) {
+            if (rec.finalSent || rec.gatewayLost || !rec.gatewayReady) return false;
+            if (!bcWs || bcWs.readyState !== WebSocket.OPEN) return false;
+            if (rec.samples.length === 0 && !isFinal) return true;
+            const ws = bcWs;
+            do {
+                const part = rec.samples.splice(0, BC_PACKET_SECONDS * rec.rate);
+                const last = isFinal && rec.samples.length === 0;
+
+                // v3 format: 16-byte header (flags + sample_rate + capturedAt)
+                const flagsValue = (last ? 1 : 0) | 2;  // bit 1 = v3 timestamp present
+                const buffer = new ArrayBuffer(16 + part.length * 4);
+                const view = new DataView(buffer);
+                view.setUint32(0, flagsValue, true);
+                view.setUint32(4, rec.rate, true);
+                view.setFloat64(8, Date.now(), true);  // capturedAt timestamp
+                new Float32Array(buffer, 16).set(part);
+                ws.send(buffer);
+
+                if (part.length > 0) {
+                    const durationMs = (part.length / rec.rate * 1000).toFixed(0);
+                    bcLog(`Sent ${part.length} samples @ ${rec.rate}Hz (${durationMs}ms)${last ? ' [FINAL]' : ''}`);
+                } else if (last) {
+                    bcLog('Sent end of recording [FINAL]');
+                }
+            } while (rec.samples.length > 0);
+            if (isFinal) rec.finalSent = true;
+            return true;
         }
 
         function bcStopRecording() {
+            const rec = bcRec;
+            if (!rec) return Promise.resolve();
+            if (!rec.stopping) rec.stopping = bcFinishRecording(rec);
+            return rec.stopping;
+        }
+
+        async function bcFinishRecording(rec) {
+            const started = rec.state === 'recording';
+            rec.state = 'stopping';
+            bcStopBtn.disabled = true;
+            clearInterval(rec.timer);
+            if (started) {
+                // Ask the processor for its last samples and wait for them before the single final packet.
+                const flushed = new Promise(resolve => { rec.flushed = resolve; });
+                rec.node.port.postMessage({ type: 'flush' });
+                const confirmed = await Promise.race([flushed.then(() => true),
+                    new Promise(resolve => setTimeout(() => resolve(false), BC_FLUSH_TIMEOUT_MS))]);
+                if (!confirmed) bcLog('Audio processor did not confirm the last samples', 'error');
+                if (!rec.gatewayReady && !rec.gatewayLost) {
+                    bcStatusText.textContent = 'Finishing (waiting for previous)...';
+                    for (let waited = 0; !rec.gatewayReady && !rec.gatewayLost && waited < BC_READY_WAIT_MS; waited += 200)
+                        await new Promise(resolve => setTimeout(resolve, 200));
+                }
+                const unsent = rec.samples.length;
+                if (!bcSendRecordingAudio(rec, true))
+                    bcLog(`End of recording not sent (gateway not reachable); ${unsent} samples lost`, 'error');
+            }
+            rec.state = 'done';
+            bcReleaseRecording(rec);
+            if (bcRec === rec) bcRec = null;
+            bcResetRecordingUi();
+            bcLog('Recording stopped');
+        }
+
+        // Release the microphone and the audio graph of one recording (safe to call twice).
+        function bcReleaseRecording(rec) {
+            clearInterval(rec.timer);
+            clearTimeout(rec.readyTimer);
+            if (rec.node) { rec.node.port.onmessage = null; rec.node.disconnect(); rec.node = null; }
+            if (rec.gain) {
+                rec.gain.disconnect();
+                if (bcMonitorGainNode === rec.gain) bcMonitorGainNode = null;
+                rec.gain = null;
+            }
+            if (rec.source) { rec.source.disconnect(); rec.source = null; }
+            if (rec.ctx) { rec.ctx.close().catch(() => {}); rec.ctx = null; }
+            if (rec.stream) { rec.stream.getTracks().forEach(track => track.stop()); rec.stream = null; }
+        }
+
+        function bcResetRecordingUi() {
             bcIsRecording = false;
-
-            if (bcAudioWorkletNode) {
-                bcAudioWorkletNode.port.postMessage({ type: 'flush' });
-                if (bcAudioChunkTimer) { clearInterval(bcAudioChunkTimer); bcAudioChunkTimer = null; }
-                bcSendAccumulatedAudio(true);
-                bcAudioWorkletNode.disconnect();
-                bcAudioWorkletNode = null;
-            }
-
-            if (bcMonitorGainNode) { bcMonitorGainNode.disconnect(); bcMonitorGainNode = null; }
-            if (bcAudioSource) { bcAudioSource.disconnect(); bcAudioSource = null; }
             bcMonitorControl.style.display = 'none';
-
-            if (bcAudioContext) { bcAudioContext.close(); bcAudioContext = null; }
-            if (bcAudioStream) {
-                bcAudioStream.getTracks().forEach(track => track.stop());
-                bcAudioStream = null;
-            }
-
-            bcAccumulatedSamples = [];
             bcStatusDot.className = bcWs ? 'status-dot connected' : 'status-dot';
             bcStatusText.textContent = bcWs ? 'Connected' : 'Disconnected';
             bcConnectBtn.textContent = bcWs ? '🔌 Disconnect' : '🔌 Connect & Start';
             bcStartBtn.style.display = 'block';
+            bcStartBtn.disabled = !bcWhisperReady;
             bcStopBtn.style.display = 'none';
+            bcStopBtn.disabled = false;
             bcStopLatencyTracking();
             $('srcMicBtn').disabled = false;
             $('srcLineInBtn').disabled = false;
-            bcLog('Recording stopped');
         }
 
         // Monitor controls
@@ -2428,8 +2561,11 @@
                         if (bcLatencyData.length > BC_MAX_LATENCY_POINTS) bcLatencyData.shift();
                     }
 
-                    if (latest.true_end_to_end != null) {
-                        bcTrueLatencyData.push({ time: now, value: latest.true_end_to_end });
+                    // the phone confirms playback 5-10 s after the sentence is sent,
+                    // so take the newest measurement that already has it, not only recent[0].
+                    const latestTrue = stats.recent.find(m => m.true_end_to_end != null);
+                    if (latestTrue) {
+                        bcTrueLatencyData.push({ time: now, value: latestTrue.true_end_to_end });
                         if (bcTrueLatencyData.length > BC_MAX_LATENCY_POINTS) bcTrueLatencyData.shift();
                     }
 
@@ -2509,14 +2645,14 @@
             ctx.clearRect(0, 0, width, height);
             if (bcLatencyData.length < 2 && bcTrueLatencyData.length < 2) return;
 
-            // Fixed Y-axis 0-15s (was auto-scale)
-            const maxVal = 15000;  // 15 seconds in ms
+            // FAZA 7.6: Fixed Y-axis (was auto-scale). 0-30s, variant B sentences take longer.
+            const maxVal = 30000;  // 30 seconds in ms
             const range = maxVal;
 
-            // Grid: 1s steps (0-15)
+            // Grid: 5s steps (0-30); 1s lines on an 80 px chart would be 2 px apart
             ctx.strokeStyle = 'rgba(255,255,255,0.1)';
             ctx.lineWidth = 1;
-            for (let sec = 0; sec <= 15; sec++) {
+            for (let sec = 0; sec <= 30; sec += 5) {
                 const y = padding.top + ((maxVal - sec * 1000) / range) * chartHeight;
                 ctx.beginPath();
                 ctx.moveTo(padding.left, y);
@@ -2524,11 +2660,11 @@
                 ctx.stroke();
             }
 
-            // Y labels: every 5s to avoid clutter (0s, 5s, 10s, 15s)
+            // Y labels: every 10s to avoid clutter (0s, 10s, 20s, 30s)
             ctx.fillStyle = '#ffffff';
             ctx.font = '11px sans-serif';
             ctx.textAlign = 'right';
-            for (const sec of [0, 5, 10, 15]) {
+            for (const sec of [0, 10, 20, 30]) {
                 const y = padding.top + ((maxVal - sec * 1000) / range) * chartHeight;
                 ctx.fillText(`${sec}s`, padding.left - 5, y + 4);
             }
@@ -2685,7 +2821,8 @@
             { code: 'uk', name: 'Українська' },
             { code: 'fa', name: 'فارسی' },
             { code: 'pt-BR', name: 'Português BR' },
-            { code: 'zh', name: '中文' }
+            { code: 'zh', name: '中文' },
+            { code: 'ti', name: 'ትግርኛ' }
         ];
 
         let recordWs = null;
@@ -2710,7 +2847,7 @@
 
         function recordInitLangGrid() {
             const grid = $('recordLangGrid');
-            grid.innerHTML = RECORD_LANGUAGES.map(lang => {
+            grid.innerHTML = RECORD_LANGUAGES.filter(lang => lang.code !== 'ti' || window.tigrinyaEnabled).map(lang => {
                 const isDe = lang.code === 'de';
                 return `
                 <div class="record-lang-item">
@@ -2803,9 +2940,11 @@
             if (!gatewayWsUrl) { showToast('Gateway URL not available', 'error'); return; }
 
             // Open second WebSocket for recording
-            recordWs = new WebSocket(gatewayWsUrl);
+            const socket = new WebSocket(gatewayWsUrl);
+            recordWs = socket;
 
             recordWs.onopen = () => {
+                if (recordWs !== socket) return;
                 console.log('[RECORD] WS connected');
                 recordWs.send(JSON.stringify({
                     type: 'subscribe_recording',
@@ -2817,11 +2956,13 @@
             };
 
             recordWs.onmessage = (e) => {
+                if (recordWs !== socket) return;
                 try {
                     const msg = JSON.parse(e.data);
                     if (msg.type === 'recording_subscribed') recordOnSubscribed(msg);
                     else if (msg.type === 'translation') recordOnTranslation(msg);
                     else if (msg.type === 'tts_chunk') recordOnTtsChunk(msg);
+                    else if (msg.type === 'normal_audio_chunk') recordOnNormalAudioChunk(msg);
                     else if (msg.type === 'church_offline') {
                         showToast('Church went offline — stopping recording', 'error');
                         recordStop();
@@ -2830,6 +2971,7 @@
             };
 
             recordWs.onclose = () => {
+                if (recordWs !== socket) return;
                 console.log('[RECORD] WS closed');
                 if (recordIsRecording) recordStop();
             };
@@ -2870,6 +3012,12 @@
             if (recordSelectedLangs.audio.has(language) && audioBase64) {
                 recordStoreAudioChunk(language, audioBase64, msg);
             }
+        }
+
+        function recordOnNormalAudioChunk(msg) {
+            const target = recordData.get(msg.language);
+            if (target && recordSelectedLangs.txt.has(msg.language) && msg.translation_text) target.txt.push(msg.translation_text);
+            if (target && recordSelectedLangs.audio.has(msg.language) && msg.audioBase64) recordStoreAudioChunk(msg.language, msg.audioBase64, msg);
         }
 
         function recordOnTtsChunk(msg) {

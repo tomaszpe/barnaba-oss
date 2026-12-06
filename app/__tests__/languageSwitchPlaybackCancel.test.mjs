@@ -129,6 +129,8 @@ function loadListener({ bounded = false, htmlAudio = true } = {}) {
     const dropped = [];
     const subscriptions = [];
     const context = {
+        normalAudioCurrent: null, normalAudioResumeFrom: null,
+        normalAudioPlayer: Promise.resolve({ reset() {} }),
         console: { log() {}, warn() {}, error() {} },
         Date: clock.Date, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
         atob: value => Buffer.from(value, 'base64').toString('binary'),

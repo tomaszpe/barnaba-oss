@@ -19,6 +19,7 @@ WORKDIR /app
 
 # Copy application code
 COPY *.py ./
+COPY normal_audio ./normal_audio
 
 # Model revision pinning (cache-bust when the model version changes).
 # FULL 40-character SHA on purpose: an abbreviation resolves but is ambiguous.

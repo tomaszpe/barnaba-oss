@@ -42,7 +42,7 @@ if (!/^\d{6}$/.test(ACCESS_PIN)) {
 }
 
 const CONFIG = {
-    sessionValidHours: 219000, // 25 years — broadcaster sessions permanent
+    sessionValidHours: 504, // Three weeks for both broadcaster and listener tokens.
     maxPinAttempts: 5,
     rateLimitWindowMs: 60 * 1000,
     masterPassword: process.env.BROADCASTER_PASSWORD || (() => {

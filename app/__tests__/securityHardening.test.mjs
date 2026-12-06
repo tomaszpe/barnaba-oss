@@ -88,7 +88,7 @@ describe('security hardening regressions', () => {
     expect(listenerSource).toContain("const SESSION_KEY = 'barnaba_listener_session'");
     expect(listenerSource).toContain('sessionToken,');
     expect(listenerSource).toContain('listenerSessionToken = savedSession.sessionToken;');
-    expect(listenerSource).toContain('const SESSION_HOURS = 219000');
+    expect(listenerSource).toContain('const SESSION_HOURS = 504');
   });
 
   it('ships a tailored CSP instead of disabling the header', () => {

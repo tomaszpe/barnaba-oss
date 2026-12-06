@@ -1,22 +1,12 @@
-# Getting started with Barnaba
+# Installing Barnaba OSS 2.0
 
-This guide takes you from an Azure subscription to a first live translation: deploy the
-apps, start the system, broadcast a sermon, connect listeners, stop the system and
-change the starter password.
+This guide takes a church operator from the tagged public sources to a live translation
+on a phone. You will use your own Azure subscription, provider accounts, registry, PIN
+and broadcaster password. Fresh installs use a dedicated Container Apps environment.
 
-The screenshots come from the code in this repository. They show a sample congregation
-(`Example Church`), a sample PIN and placeholder addresses. Your names, PIN and addresses
-will be different.
-
-> [!IMPORTANT]
-> **Starter broadcaster password: `Barnaba2026&!`**
->
-> `infra/azure/parameters.example.json` already contains this password, so you can log in
-> to the control panel right after the first deployment. Because it is printed here,
-> everyone knows it. Anyone who has your control-panel address can use it to start your
-> GPU, which you pay for, and to broadcast in your congregation's name.
-> **Change it right after the first successful start** — see
-> [section 8](#8-change-the-broadcaster-password).
+The screenshots illustrate the operator and listener workflow using a sample congregation.
+Supply your own values. See [upgrading an existing installation](#10-upgrade-and-rollback)
+if you already run Barnaba.
 
 ## Contents
 
@@ -29,6 +19,7 @@ will be different.
 7. [Stop Barnaba](#7-stop-barnaba)
 8. [Change the broadcaster password](#8-change-the-broadcaster-password)
 9. [Troubleshooting](#9-troubleshooting)
+10. [Upgrade and rollback](#10-upgrade-and-rollback)
 
 ## 1. What you will run
 
@@ -40,77 +31,50 @@ Barnaba runs as three Azure Container Apps:
 | **Gateway** (`<prefix>-gateway`) | Receives the audio, sends the recognised text for translation and speech, and delivers translated speech to listeners' phones. | Only during a service |
 | **Whisper** (`<prefix>-whisper`) | Speech recognition for Swiss German on an NVIDIA A100 GPU. | Only during a service |
 
-Whisper is where most of the cost comes from. An A100 costs roughly 2–4 USD per hour at
-list prices, so start the system shortly before the service and stop it right after.
-
-The path of a sermon: microphone → laptop browser (control panel) → gateway → Whisper
-(German text) → Azure OpenAI (translation) → Azure Speech (spoken translation) →
-listeners' phones.
+The operator's browser sends microphone audio to the gateway. Whisper recognises the
+source speech. The gateway sends text to GPT-4.1 and synthesises the translated speech
+for the languages currently selected by listeners. Azure Speech supplies the standard
+voices. Tigrinya requires the optional noncommercial MMS model in the gateway.
 
 ## 2. Before you start
 
-Azure:
+- Use Git, PowerShell 7, Azure CLI with Bicep, and the Container Apps extension. ACR
+  builds directly from public source. You do not need a local GPU or Docker.
+- Choose a subscription and a resource group where you can create resources and
+  assign roles. Also allow Azure Deployment Scripts to create temporary container
+  instances and storage for its post-deployment stop operation.
+- In that subscription [create an Azure OpenAI resource and deploy GPT-4.1](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/create-resource).
+  Version 2.0 uses model version `2025-04-14`. The deployment name defaults to
+  `gpt-4.1`; configure `translationDeployment` if you assigned a different name.
+  Record the account name, resource group, resource endpoint (for example
+  `https://<account>.openai.azure.com`, without a deployment path or trailing slash) and key. Optional features
+  such as optical character recognition of sermon preparation material and semantic
+  matching can use deployments named `gpt-4.1-mini` and `text-embedding-3-large` on
+  the configured endpoint. Create both deployments to use these features during a service.
+- [Create a Speech resource](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/overview#try-the-speech-service).
+  Record its account name, resource group, region and key. Choose a region offering
+  the voices you need.
+- For compute, choose a [region with the A100 consumption profile](https://learn.microsoft.com/en-us/azure/container-apps/gpu-serverless-overview).
+  Regional support and allocation in your particular environment are separate checks.
+  After creating the foundation, verify its **Managed Environment Consumption NCA100
+  GPUs** quota in step 3.2. Azure may require a quota request.
+- Prepare a broadcast laptop with a microphone (or mixing-desk input), Chrome or Edge,
+  and at least one listener's phone with headphones.
 
-- An Azure subscription where you are **Owner**. The template creates role assignments,
-  which Contributor alone cannot do.
-- **A100 quota** in a region that offers the `Consumption-GPU-NC24-A100` workload profile.
-- An **Azure OpenAI** resource with a model deployment named exactly **`gpt-4.1`**. The
-  default configuration calls a deployment with that name. You need the endpoint and a key.
-  Give the deployment enough **tokens per minute (TPM)**, see the table below.
-- An **Azure Speech** resource. You need its key and region.
-
-How much TPM the `gpt-4.1` deployment needs depends on how many languages people are
-listening to. A language with no listener is not translated. One translation request uses
-about 2,200 to 2,300 tokens, almost all of them input: instructions, glossary and the
-preceding context. Measured in the reference deployment (GPT-4.1 `2025-04-14`, Standard):
-
-| Languages with a listener | Measured, median per minute | Measured, highest minute | Deployment capacity to set |
-|---|---|---|---|
-| 4 | 106,000 TPM | 123,000 TPM | **200,000 TPM** |
-| 12 | 324,000 TPM | 428,000 TPM | **600,000 TPM** |
-| 15 (all) | not measured | not measured | **750,000 TPM** |
-
-Plan **50,000 TPM for each language you expect to be listened to.** That leaves about a
-third above the highest minute we measured. With a Standard deployment you pay for the
-tokens you use; the capacity only sets the ceiling, so a higher ceiling costs nothing by
-itself. It does need regional quota in your subscription.
-
-Too little capacity does not show up as an error on the control panel. Listeners hear
-long silences and skipped sentences, and the gateway log shows
-`FAILED: Translation provider rate limit`, then `FAILED: Translation provider circuit is open`.
-A deployment with 50,000 TPM failed this way with four languages and one listener each.
+For capacity planning, the earlier reference configuration measured peaks of 123,000
+tokens/minute with four languages selected, and 428,000 with twelve. These are
+historical measurements. Start your capacity check at **50,000 tokens/minute per active
+language** and measure the 2.0 workload in your installation. The preflight script
+reads the actual token rate limit. Model availability and quota depend on your
+subscription and region.
 
 ### Churches and organisations in Switzerland
 
-We recommend Azure region **Switzerland North** (`switzerlandnorth`) for everything that
-can run there:
-
-- the **Azure OpenAI** resource, with a **Standard** deployment of `gpt-4.1`. A Standard
-  deployment processes the text in the region of the resource. The default quota for
-  `gpt-4.1` Standard in Switzerland North can be as low as 50,000 TPM; request more before
-  the first service (see the table above);
-- the **Azure Speech** resource; set `azureSpeechRegion` to `switzerlandnorth`.
-
-Switzerland North has **no A100 GPU** (`Consumption-GPU-NC24-A100`), which speech
-recognition needs. The template keeps the three apps (control panel, gateway and Whisper) in
-one environment, so they run in a region with an A100, for example Sweden Central. The
-sermon audio is recognised there; the translation and the spoken translation are produced in
-Switzerland.
-
-Your computer:
-
-- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) and Git.
-- PowerShell, because the two scripts below are PowerShell scripts. Windows already has
-  it. On macOS and Linux, install
-  [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
-  and run them with `pwsh`. Nothing else about Barnaba differs between the three systems.
-- No Docker. Azure builds the images for you.
-
-For the service:
-
-- A laptop with **Chrome or Edge** and a microphone, or an audio interface connected to the
-  mixing desk.
-- Listeners need a smartphone with a browser and headphones.
+For Swiss processing requirements, choose the Azure Speech region and OpenAI deployment
+type accordingly. Global Standard may route processing outside the resource's region.
+The reference installation keeps the three applications in one Container Apps
+environment with an A100. The operator can select a different region for the models
+and speech services. Check the resource locations and terms before sending sermon audio.
 
 ## 3. Deploy to Azure
 
@@ -119,13 +83,32 @@ All commands below are PowerShell. Replace everything in `<angle brackets>`.
 ### 3.1 Sign in and check the GPU profile
 
 ```powershell
+git clone --branch v2.0.0 --single-branch https://github.com/tomaszpe/barnaba-oss.git
+Set-Location barnaba-oss
 az login
+az account set --subscription <your-subscription-id>
 az extension add --name containerapp --upgrade
-az containerapp env workload-profile list-supported --location swedencentral --output table
+az bicep version
+
+$region = 'swedencentral'
+$checks = @{
+  SubscriptionId = '<your-subscription-id>'
+  Location = $region
+  OpenAiResourceGroup = '<openai-resource-group>'
+  OpenAiAccount = '<openai-account>'
+  TranslationDeployment = 'gpt-4.1'
+  MinimumTpm = 50000
+  SpeechResourceGroup = '<speech-resource-group>'
+  SpeechAccount = '<speech-account>'
+  SpeechRegion = '<speech-region>'
+}
+./infra/azure/preflight.ps1 @checks
 ```
 
-If `Consumption-GPU-NC24-A100` is not in the list, pick another region and use it in
-every command below.
+Adjust `MinimumTpm` for the languages you expect to use. The script reads Azure
+management metadata without invoking a model or reading keys. If a new subscription
+reports an unregistered resource provider, register the named provider in **Subscriptions
+→ Resource providers**, wait for registration, then rerun the check.
 
 ### 3.2 Create the foundation
 
@@ -134,16 +117,24 @@ A100 profile, a file share that caches the speech model, a file share for listen
 reports, and the managed identities.
 
 ```powershell
-git clone https://github.com/tomaszpe/barnaba-oss.git
-Set-Location barnaba-oss
-
-az group create --name barnaba-oss-rg --location swedencentral `
+az group create --name barnaba-oss-rg --location $region `
   --tags project=barnaba environment=dev owner=<your-name> managed-by=bicep system=oss-reference
 az deployment group create `
   --resource-group barnaba-oss-rg `
   --template-file infra/azure/foundation.bicep `
-  --parameters prefix=barnaba acrName=<globally-unique-acr-name> ownerTag=<your-name> environmentTag=dev
+  --parameters location=$region prefix=barnaba acrName=<globally-unique-acr-name> ownerTag=<your-name> environmentTag=dev
 ```
+
+Before building, check the quota on the environment that will run Whisper:
+
+```powershell
+./infra/azure/preflight.ps1 @checks -EnvironmentResourceGroup barnaba-oss-rg -EnvironmentName barnaba-env
+```
+
+If no free consumption A100 is available, request an increase on the environment's
+[Quota page](https://learn.microsoft.com/en-us/azure/container-apps/quotas). Resume
+once the check succeeds. Creating a foundation provisions billable resources even if
+the GPU apps have not been deployed.
 
 ### 3.3 Build the images
 
@@ -154,6 +145,11 @@ full Git commit, and the script refuses to run if you have uncommitted changes.
 $sha = git rev-parse HEAD
 ./infra/azure/build-images.ps1 -AcrName <globally-unique-acr-name> -ImageTag $sha
 ```
+
+For the optional Tigrinya voice, add `-AcceptMmsNonCommercial` to the build command.
+This builds one extra CPU image with [Meta's Tigrinya weights](https://huggingface.co/facebook/mms-tts-tir)
+at revision `cd216946d4d313dc9083f492d9e7dba151dbd90e` under **CC BY-NC 4.0**.
+Enable it at deployment only if you built it and your use complies with those terms.
 
 ### 3.4 Fill in the parameters file
 
@@ -176,8 +172,10 @@ Change these values:
 | `imageTag` | the output of `git rev-parse HEAD` |
 | `azureOpenAiEndpoint`, `azureOpenAiKey` | from your Azure OpenAI resource |
 | `azureSpeechRegion`, `azureSpeechKey` | from your Azure Speech resource |
-| `accessPin` | six digits that listeners type to join, for example `482913` |
-| `broadcasterPassword` | leave `Barnaba2026&!` for the first start |
+| `accessPin` | six digits that listeners type to join, choose your own PIN |
+| `broadcasterPassword` | create a unique password of at least 13 characters and save it in your password manager |
+| `translationDeployment` | deployment name checked in step 3.1 |
+| `enableMmsTigrinya` | `false` by default; set to `true` when you built the optional voice |
 | `churchesConfigJson` | your congregations as a JSON text, see below |
 | `location` | your region from step 3.1 |
 
@@ -185,8 +183,6 @@ Change these values:
 needs an `id` (lower-case letters, digits and hyphens) and a display `name`:
 
 ```json
-"accessPin": { "value": "482913" },
-"broadcasterPassword": { "value": "Barnaba2026&!" },
 "churchesConfigJson": { "value": "[{\"id\":\"my-church\",\"name\":\"My Church\"}]" }
 ```
 
@@ -234,8 +230,7 @@ broadcasting laptop. Choose your congregation and the audio source:
 
 ![Control panel before the start](images/getting-started/01-control-panel.png)
 
-**2. Click START BARNABA** and type the broadcaster password. On a new installation it is
-`Barnaba2026&!`. If you mistype it, see the first row of
+**2. Click START BARNABA** and type the unique broadcaster password you set in step 3.4. If you mistype it, see the first row of
 [Troubleshooting](#9-troubleshooting).
 
 ![Password prompt](images/getting-started/02-password.png)
@@ -308,8 +303,9 @@ az containerapp list --resource-group barnaba-oss-rg `
 
 ## 8. Change the broadcaster password
 
-Do this right after your first successful start. Until you do, anyone who finds your
-control-panel address can log in with the password from this guide.
+New broadcaster and listener tokens have a 21-day lifetime. Existing tokens keep their
+original expiry. Restarting the control panel can end its in-memory control session
+earlier. To rotate the broadcaster password, schedule a break between services.
 
 **1. Choose a new password** of at least 13 characters that you do not use anywhere else.
 
@@ -355,3 +351,23 @@ Good to know:
 
 The complete technical procedure, the security boundaries and the smoke test are in
 [infra/azure/README.md](../infra/azure/README.md).
+
+## 10. Upgrade and rollback
+
+1. Stop recording and use **Stop Barnaba**. Save your current release commit, deployed
+   image tags, parameter files and the names of your existing Azure Files shares.
+   Keep a private backup of configuration and any feedback data you need.
+2. From a clean clone fetch and check out `v2.0.0`. Repeat the model and environment
+   checks in steps 3.1–3.2 against the existing resources. Keep the same subscription,
+   location, prefix, registry, environment and resource group.
+3. Follow step 3.3 to build all images under the new commit SHA. Copy your private
+   parameter file, replace `imageTag`, and merge the fields from the 2.0 example.
+   Preserve your congregation IDs and existing secrets. If you still use a password
+   distributed with an older release, rotate it before reopening the panel.
+4. Preview changes with `az deployment group what-if` using the same group, template
+   and private parameter file as step 3.5. Review unexpected replacements of identities,
+   storage or app names before applying. Apply the templates and confirm the actual
+   app states in Azure, then go through the operator workflow in sections 4–7.
+5. To roll back, stop the service, check out the previous commit and redeploy that
+   version's app template with its saved private parameters and prior image tags.
+   Keep both sets of registry images and preserve the shared storage during rollback.

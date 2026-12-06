@@ -6,7 +6,9 @@ param(
 
     [Parameter(Mandatory)]
     [ValidatePattern('^[0-9a-f]{40}$')]
-    [string] $ImageTag
+    [string] $ImageTag,
+
+    [switch] $AcceptMmsNonCommercial
 )
 
 Set-StrictMode -Version Latest
@@ -82,4 +84,13 @@ Invoke-AzureCli @(
     (Join-Path $repoRoot 'app')
 )
 
-Write-Host "Built four Azure ACR images with immutable source tag $ImageTag."
+if ($AcceptMmsNonCommercial) {
+    Invoke-AzureCli @(
+        'acr', 'build', '--no-logs', '--registry', $AcrName,
+        '--image', "barnaba-mms-tigrinya:$ImageTag",
+        '--build-arg', 'ACCEPT_MMS_NONCOMMERCIAL=true',
+        '--file', (Join-Path $repoRoot 'mms/Dockerfile'),
+        (Join-Path $repoRoot 'mms')
+    )
+}
+Write-Host "Images built from source commit $ImageTag."

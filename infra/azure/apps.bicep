@@ -28,7 +28,12 @@ param ownerTag string
 ])
 param environmentTag string = 'dev'
 
+@description('HTTPS endpoint of the operator-owned Azure OpenAI resource.')
 param azureOpenAiEndpoint string
+@minLength(1)
+param translationDeployment string = 'gpt-4.1'
+@description('Enable the optional Tigrinya voice after building its image with the noncommercial weights licence accepted.')
+param enableMmsTigrinya bool = false
 @secure()
 @minLength(1)
 param azureOpenAiKey string
@@ -142,6 +147,19 @@ resource whisper 'Microsoft.App/containerApps@2024-03-01' = {
           }
           env: [
             { name: 'PORT', value: '8000' }
+            { name: 'BARNABA_AUDIO_VARIANT', value: 'B' }
+            { name: 'WHISPER_BEAM_SIZE', value: '3' }
+            { name: 'WHISPER_ATTN_IMPL', value: 'sdpa' }
+            { name: 'WHISPER_NUM_WORKERS', value: '4' }
+            { name: 'VAD_FILTER_ENABLED', value: 'false' }
+            { name: 'VAD_THRESHOLD', value: '0.35' }
+            { name: 'VAD_THRESHOLD_OFF', value: '0.20' }
+            { name: 'VAD_MIN_SPEECH_MS', value: '400' }
+            { name: 'VAD_MIN_SILENCE_MS', value: '3000' }
+            { name: 'VAD_SPEECH_PAD_MS', value: '600' }
+            { name: 'VOLUME_THRESHOLD_DB', value: '-45' }
+            { name: 'HALLUCINATION_THRESHOLD', value: '4.0' }
+            { name: 'LA_SIMILARITY_THRESHOLD', value: '0.75' }
             { name: 'WHISPER_MODEL', value: whisperModel }
             { name: 'WHISPER_MODEL_REVISION', value: whisperModelRevision }
             { name: 'WHISPER_ALLOW_UNVERIFIED_MODEL', value: 'false' }
@@ -233,7 +251,7 @@ resource gateway 'Microsoft.App/containerApps@2024-03-01' = {
       ]
     }
     template: {
-      containers: [
+      containers: concat([
         {
           name: 'gateway'
           image: '${registryServer}/barnaba-gateway:${imageTag}'
@@ -243,6 +261,10 @@ resource gateway 'Microsoft.App/containerApps@2024-03-01' = {
           }
           env: concat([
             { name: 'PORT', value: '8080' }
+            { name: 'BARNABA_AUDIO_VARIANT', value: 'B' }
+            { name: 'AUTH_COOKIE_MAX_AGE_SECONDS', value: '1814400' }
+            { name: 'AZURE_TRANSLATION_DEPLOYMENT', value: translationDeployment }
+            { name: 'MMS_TTS_ENABLED', value: string(enableMmsTigrinya) }
             { name: 'NODE_ENV', value: 'production' }
             { name: 'WHISPER_SERVICE_URL', value: whisperUrl }
             { name: 'APP_URL', value: controlPlaneUrl }
@@ -264,7 +286,16 @@ resource gateway 'Microsoft.App/containerApps@2024-03-01' = {
             }
           ]
         }
-      ]
+      ], enableMmsTigrinya ? [
+        {
+          name: 'mms-tigrinya'
+          image: '${registryServer}/barnaba-mms-tigrinya:${imageTag}'
+          resources: {
+            cpu: json('1')
+            memory: '2Gi'
+          }
+        }
+      ] : [])
       scale: {
         minReplicas: 0
         maxReplicas: 1
@@ -286,6 +317,11 @@ resource gateway 'Microsoft.App/containerApps@2024-03-01' = {
 }
 
 resource controlPlane 'Microsoft.App/containerApps@2024-03-01' = {
+  // startup.sh reads the gateway as this identity before starting the HTTP server.
+  dependsOn: [
+    controlGatewayRole
+    controlWhisperRole
+  ]
   name: controlPlaneName
   location: location
   tags: resourceTags
@@ -330,6 +366,8 @@ resource controlPlane 'Microsoft.App/containerApps@2024-03-01' = {
           env: concat([
             { name: 'NODE_ENV', value: 'production' }
             { name: 'CONTROL_PLANE_PORT', value: '8090' }
+            { name: 'CONTROL_COOKIE_MAX_AGE_SECONDS', value: '1814400' }
+            { name: 'MMS_TTS_ENABLED', value: string(enableMmsTigrinya) }
             { name: 'AZURE_USE_MANAGED_IDENTITY', value: 'true' }
             { name: 'AZURE_CLIENT_ID', value: controlIdentity.properties.clientId }
             { name: 'AZURE_SUBSCRIPTION_ID', value: subscription().subscriptionId }
@@ -408,8 +446,7 @@ resource controlGatewayRole 'Microsoft.Authorization/roleAssignments@2022-04-01'
 // Azure creates a Container App running, and a new Whisper app takes an A100 replica straight
 // away. Nothing runs between services until the operator presses START in the control panel,
 // so the deployment stops Whisper and the gateway with the control-plane identity.
-// The script runs once: an unchanged redeploy (new password or PIN) does not stop a running
-// service.
+// Stop the service apps after each release upgrade as well as first installation.
 resource stopServiceApps 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
   name: '${prefix}-stop-service-apps'
   location: location
@@ -423,6 +460,7 @@ resource stopServiceApps 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
   }
   properties: {
     azCliVersion: '2.63.0'
+    forceUpdateTag: imageTag
     retentionInterval: 'PT1H'
     cleanupPreference: 'OnSuccess'
     timeout: 'PT15M'

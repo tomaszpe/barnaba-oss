@@ -8,7 +8,7 @@ const guide = read('../../docs/GETTING_STARTED.md');
 const readme = read('../../README.md');
 const deploymentReadme = read('../../infra/azure/README.md');
 const apps = read('../../infra/azure/apps.bicep');
-const starterPassword = JSON.parse(read('../../infra/azure/parameters.example.json'))
+const examplePassword = JSON.parse(read('../../infra/azure/parameters.example.json'))
   .parameters.broadcasterPassword.value;
 
 describe('getting-started guide', () => {
@@ -17,24 +17,18 @@ describe('getting-started guide', () => {
     expect(deploymentReadme).toContain('(../../docs/GETTING_STARTED.md#8-change-the-broadcaster-password)');
   });
 
-  it('prints the starter password that the example parameters file contains', () => {
-    // An unreplaced release placeholder must fail here, before anyone deploys it.
-    for (const text of [guide, readme, deploymentReadme, starterPassword]) {
-      expect(text).not.toMatch(/__[A-Z_]+__/);
-    }
-    expect(guide).toContain(`**Starter broadcaster password: \`${starterPassword}\`**`);
-    expect(guide).toContain(`| \`broadcasterPassword\` | leave \`${starterPassword}\` for the first start |`);
-    expect(guide).toContain(`"broadcasterPassword": { "value": "${starterPassword}" },`);
-    expect(guide).toContain(`On a new installation it is\n\`${starterPassword}\`.`);
-    expect(readme).toContain(`starter broadcaster password \`${starterPassword}\``);
-    expect(deploymentReadme).toContain(`starter broadcaster password \`${starterPassword}\``);
+  it('requires a unique password before deploying and pins the install guide to the release', () => {
+    expect(examplePassword).toBe('');
+    expect(guide).toContain('unique broadcaster password you set in step 3.4');
+    expect(guide).toContain('git clone --branch v2.0.0');
+    expect(guide).toContain('-EnvironmentResourceGroup barnaba-oss-rg -EnvironmentName barnaba-env');
+    expect(guide).toContain('## 10. Upgrade and rollback');
   });
 
   it('states the minimum password length that the template enforces', () => {
     const minimum = Number(/@minLength\((\d+)\)\nparam broadcasterPassword string/.exec(apps)?.[1]);
 
     expect(minimum).toBe(13);
-    expect(starterPassword.length).toBeGreaterThanOrEqual(minimum);
     expect(guide).toContain(`of at least ${minimum} characters`);
     expect(deploymentReadme).toContain(`a broadcaster password shorter than\n${minimum} characters`);
   });

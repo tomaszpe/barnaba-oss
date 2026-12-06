@@ -110,7 +110,8 @@ const LANGUAGE_NAMES = {
     'uk': 'Ukrainian',
     'fa': 'Persian (Farsi, Iran)',
     'pt-BR': 'Portuguese (Brazilian)',
-    'zh': 'Mandarin Chinese (Simplified)'
+    'zh': 'Mandarin Chinese (Simplified)',
+    'ti': 'Tigrinya'
 };
 
 const UNINITIALIZED_DENOMINATIONAL_STYLES = Symbol('uninitialized-denominational-styles');
@@ -126,12 +127,14 @@ const getOperatorDenominationalTranslationStyles = () => {
     return cachedDenominationalStyles;
 };
 
+const fullTranslationDeployment = process.env.AZURE_TRANSLATION_DEPLOYMENT || 'gpt-4.1';
+
 const getDenominationalTranslationStyleInstruction = (targetLang) => {
-    if (!DENOMINATIONAL_STYLE_LANGUAGES.includes(targetLang)) {
+    if (!DENOMINATIONAL_STYLE_LANGUAGES.includes(targetLang) && targetLang !== 'ti') {
         throw new Error(`Unsupported translation target language: ${targetLang}`);
     }
     const configuredStyles = getOperatorDenominationalTranslationStyles();
-    if (!configuredStyles) return DEFAULT_DENOMINATIONAL_TRANSLATION_STYLE;
+    if (!configuredStyles?.[targetLang]) return DEFAULT_DENOMINATIONAL_TRANSLATION_STYLE;
     return `use ${configuredStyles[targetLang]} conventions`;
 };
 
@@ -283,7 +286,7 @@ function initTranslationService() {
 
     // Variant B: GPT-4.1 (full)
     if (TRANSLATION_VARIANT === 'B') {
-        translationClientFull = createTranslationClient({ endpoint, key, deployment: 'gpt-4.1' });
+        translationClientFull = createTranslationClient({ endpoint, key, deployment: fullTranslationDeployment });
         console.log('[TranslationService] GPT-4.1 (full) configured for variant B');
     }
 
@@ -801,7 +804,7 @@ async function translateWithGPT(sourceText, targetLang, systemPrompt, previousCo
     let client, model;
     if (TRANSLATION_VARIANT === 'B' && translationClientFull) {
         client = translationClientFull;
-        model = 'gpt-4.1';
+        model = fullTranslationDeployment;
     } else if (TRANSLATION_VARIANT === 'C' && variantCClient) {
         client = variantCClient;
         model = VARIANT_C_DEPLOYMENT;

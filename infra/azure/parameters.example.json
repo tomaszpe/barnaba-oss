@@ -10,11 +10,13 @@
     "environmentTag": { "value": "dev" },
     "imageTag": { "value": "0000000000000000000000000000000000000000" },
     "azureOpenAiEndpoint": { "value": "https://replace-me.openai.azure.com" },
+    "translationDeployment": { "value": "gpt-4.1" },
+    "enableMmsTigrinya": { "value": false },
     "azureOpenAiKey": { "value": "" },
     "azureSpeechRegion": { "value": "swedencentral" },
     "azureSpeechKey": { "value": "" },
     "accessPin": { "value": "" },
-    "broadcasterPassword": { "value": "Barnaba2026&!" },
+    "broadcasterPassword": { "value": "" },
     "churchesConfigJson": {
       "value": ""
     }

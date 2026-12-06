@@ -3,18 +3,17 @@
 Live sermon or speech translation. Speech in Swiss German is transcribed, translated into
 multiple languages, and delivered as speech in real time. Built to serve
 Christian churches, municipal assemblies, hospitals, schools, integration services and other non-commercial use cases.
-.
 
 ## Status
 
-Barnaba is **under active development**. It has been run in internal tests with one
-congregation in Switzerland. There is **no public release, no public preview, and no
-commercial offering**. Quality and delivery work is ongoing and measured against sealed
-recordings; this README deliberately carries no numbers, because a number without its
-measurement protocol is not evidence.
+Barnaba OSS 2.0 adds a live audio path for Swiss German, GPT-4.1 translation, repeated
+Stop/Start recording and 21-day sessions for listeners and broadcasters. Each installation
+builds its own images from the public sources. The optional Tigrinya voice runs alongside
+the gateway. A restart of the control panel can require a fresh login.
 
-Please read the [third-party model licensing](#third-party-models-and-services) section
-before deploying this anywhere. It is the part most people miss.
+Use the [2.0 installation guide](docs/GETTING_STARTED.md) for a new installation or an
+upgrade. The public package was checked without deploying a new Azure instance.
+Licensing conditions for the models are listed [below](#third-party-models-and-services).
 
 ## Requirements
 
@@ -26,7 +25,7 @@ most people hit.
 | **GPU** | **Required.** NVIDIA, CUDA 12.x, fp16. **CPU is not supported** — not "slower", but the streaming pipeline stops keeping up with speech, which makes the product pointless. There is no CPU deployment, on purpose. |
 | **VRAM** | Minimum **8 GB**. **16 GB or more** recommended with `WHISPER_NUM_WORKERS>1`. (large-v3-turbo weights in fp16 are ≈1.6 GB, the rest is activations.) |
 | **Reference hardware** | A single **NVIDIA A100**. Everything below was measured there. |
-| **Measured latency** | Whisper **p50 2.5–2.8 s** on that A100; the dominant end-to-end mode is ≈4.4 s. On a weaker card this **grows** — we have not measured by how much, so no multiplier is given here. |
+| **Latency** | Hardware allocation, active listener languages, network and speech cadence affect latency. Measure the microphone-to-phone delay in your environment. |
 | **Model weights** | **Not in this repository.** The first start downloads ≈1.6 GB into `WHISPER_DOWNLOAD_ROOT`. The Azure template mounts an Azure Files cache so scale-to-zero does not force another download. |
 | **Cold start** | **Minutes, not seconds.** In the reference deployment a Whisper start took **7+ minutes**, most of it waiting for a free GPU node; timeouts are set to 12 minutes accordingly. |
 | **Node.js** | **22.12 or newer**, and **24 (LTS) is what CI runs**. Node 20 is deliberately excluded even though the lockfile would tolerate it: it reached end of life on **30 April 2026** and no longer receives security fixes. `app/package.json` declares `^22.12.0 \|\| >=24.0.0` — the lower bound is `vite` 8.2.2's, not a preference. |
@@ -72,45 +71,20 @@ here means the same thing a green run there does.
 
 ## Quick start on Azure
 
-**New here? Follow the step-by-step guide with screenshots:
-[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).** It covers deployment, the first
-start with the starter broadcaster password `Barnaba2026&!`, broadcasting, the listener
-app, stopping, and changing that password.
-
-Barnaba has one maintained deployment path: Azure Container Registry plus Azure Container
-Apps. Whisper runs on the `Consumption-GPU-NC24-A100` workload profile; gateway and
-control-plane run on the Consumption profile. Local Docker and local runtime deployment
-are deliberately outside the supported surface.
-
-Before starting, obtain A100 quota in a supported Azure region and prepare Azure OpenAI
-and Azure Speech resources. Give the `gpt-4.1` deployment about 50,000 tokens per minute for
-each language listeners will use; too little shows up as silences, not as an error
-([details](docs/GETTING_STARTED.md#2-before-you-start)). Then, from a clean clone:
+Get the tagged sources, then follow [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
+The guide covers a fresh Azure subscription, existing installations, first login,
+operator Start/Stop and a microphone-to-phone check.
 
 ```powershell
-az group create --name barnaba-oss-rg --location swedencentral
-az deployment group create `
-  --resource-group barnaba-oss-rg `
-  --template-file infra/azure/foundation.bicep `
-  --parameters prefix=barnaba acrName=<globally-unique-acr-name>
+git clone --branch v2.0.0 --single-branch https://github.com/tomaszpe/barnaba-oss.git
+Set-Location barnaba-oss
 ```
 
-Build all images remotely in ACR, using the full source commit as their immutable tag:
-
-```powershell
-$sha = git rev-parse HEAD
-./infra/azure/build-images.ps1 -AcrName <globally-unique-acr-name> -ImageTag $sha
-```
-
-Finally, copy `infra/azure/parameters.example.json` outside the repository, replace every
-placeholder, and deploy `infra/azure/apps.bicep`. The parameters include the church
-whitelist, a six-digit `ACCESS_PIN`, `BROADCASTER_PASSWORD`, and your Azure provider
-credentials; never commit the completed file.
-
-The complete procedure, security boundaries, and required live smoke test are in
-[infra/azure/README.md](infra/azure/README.md). A successful ARM deployment is not enough:
-the release gate requires a real A100 start, Whisper readiness, a synthetic audio
-transcription through the gateway, and a verified stop of the two on-demand apps.
+Prepare your own Azure OpenAI deployment, Speech resource and an A100 quota. The reference
+templates use an internal Whisper endpoint, managed identities and Azure Files.
+The build script sends public sources to your Azure Container Registry. Choose your own
+PIN and broadcaster password before deployment. See the
+[Azure reference deployment](infra/azure/README.md) for build options and operator checks.
 
 ## Data handling and logs
 
@@ -141,9 +115,7 @@ otherwise expose this service directly.
 
 ## Map of the code
 
-`app/server.js` is 8 500 lines, so here is where to start reading.
-
-**Gateway (`app/`, Node.js — 77 modules, 112 test files)**
+**Gateway (`app/`, Node.js)**
 
 | Path | What it is |
 |---|---|
@@ -158,7 +130,7 @@ otherwise expose this service directly.
 | `public/` | The listener PWA (`index.html`), broadcaster (`node.html`) and admin panel (`admin.html`). |
 | `control-plane.js` | Always-on Azure service that starts and stops the on-demand gateway and Whisper Container Apps. |
 
-**ASR service (`whisper/`, Python — 30 modules, 36 test files, all run)**
+**Speech recognition service (`whisper/`, Python)**
 
 | Path | What it is |
 |---|---|
@@ -170,15 +142,6 @@ otherwise expose this service directly.
 | `provenance.py`, `chunk_diagnostics.py`, `token_timestamp_probe.py` | Evidence that a piece of emitted text came from a specific span of audio. |
 | `mock_whisper.py` | Stand-in for the model, so tests need no GPU. |
 | `test_startup_safety.py` | The two refusals: an unverified model, and a model that will not load. |
-
-The counts above are of this repository, and are meant to be checkable rather
-than impressive: 77 = `app/**/*.js|mjs` excluding `__tests__/`; 111 =
-`app/__tests__/**/*.test.mjs`; 30 = `whisper/*.py` excluding `test_*.py`; 36 =
-the public `whisper/test_*.py` files, all collected by pytest. Three stale
-operator scripts from the private tree are deliberately not exported: they
-depended on the retired faster-whisper CPU pipeline and no longer represented
-the service documented here. Earlier revisions of this section quoted numbers
-from the private tree, which is larger.
 
 ## License
 
@@ -204,9 +167,11 @@ Questions about use, deployment, or licensing: **tomaszpe@barnaba.ch**.
 
 ## Third-party models and services
 
-Barnaba is application code. **It does not contain and does not redistribute** the
-machine-learning models or cloud services it calls — they are configured, not bundled.
-Each carries its own license and terms, and complying with them is your responsibility.
+Whisper model weights are downloaded on first start. Azure Speech and Azure OpenAI use
+the operator's own accounts and terms. The optional Tigrinya image retrieves the
+[Meta MMS Tigrinya weights](https://huggingface.co/facebook/mms-tts-tir) during its
+build, at revision `cd216946d4d313dc9083f492d9e7dba151dbd90e`, under CC BY-NC 4.0.
+The Azure build and deployment switches are documented in the installation guide.
 
 One of these matters more than the rest. The speech-recognition model configured by
 default, `Flurin17/whisper-large-v3-turbo-swiss-german`, is **currently published under

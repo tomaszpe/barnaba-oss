@@ -110,7 +110,7 @@ const state = {
 const CONTROL_COOKIE_NAME = 'barnaba_control_session';
 const CONTROL_COOKIE_MAX_AGE_SECONDS = Math.max(
     300,
-    Number.parseInt(process.env.CONTROL_COOKIE_MAX_AGE_SECONDS || String(12 * 60 * 60), 10) || (12 * 60 * 60)
+    Number.parseInt(process.env.CONTROL_COOKIE_MAX_AGE_SECONDS || '1814400', 10) || 1814400
 );
 const controlSessions = new Map();
 
@@ -881,6 +881,7 @@ app.post('/api/auth/:endpoint', async (req, res) => {
  */
 app.get('/api/control/config', (req, res) => {
     res.json({
+        tigrinyaEnabled: process.env.MMS_TTS_ENABLED === 'true',
         gatewayUrl: config.urls.gateway,
         feedback: feedbackPublicConfig('/api/feedback'),
         preserveTtsPitch: config.clientFeatures.preserveTtsPitch,

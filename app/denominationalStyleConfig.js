@@ -37,7 +37,7 @@ export const parseOperatorDenominationalTranslationStyles = (rawValue) => {
         (language) => !Object.hasOwn(parsed, language),
     );
     const unexpectedLanguages = receivedLanguages.filter(
-        (language) => !DENOMINATIONAL_STYLE_LANGUAGES.includes(language),
+        (language) => language !== 'ti' && !DENOMINATIONAL_STYLE_LANGUAGES.includes(language),
     );
     if (missingLanguages.length || unexpectedLanguages.length) {
         const details = [
@@ -48,7 +48,7 @@ export const parseOperatorDenominationalTranslationStyles = (rawValue) => {
     }
 
     const normalized = {};
-    for (const language of DENOMINATIONAL_STYLE_LANGUAGES) {
+    for (const language of receivedLanguages) {
         const style = parsed[language];
         if (
             typeof style !== 'string'

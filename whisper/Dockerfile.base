@@ -71,23 +71,7 @@ RUN python -m pip install --no-cache-dir -r requirements.txt
 
 RUN mkdir -p /var/cache/whisper /var/cache/torch /models
 
-# Silero VAD, PINNED.
-#
-# Build and runtime used to call torch.hub.load() against HEAD of a third-party
-# repository, independently of each other. Two builds a week apart could bake
-# different VAD versions with no record.
-#
-# CORRECTION 26.08: the first version of this comment justified duplicating the
-# value (instead of COPYing config.py) by cache invalidation. That reason was WRONG -
-# a COPY placed after the heavy layers does not invalidate them. The duplication
-# stays for a smaller, honest reason: config.py is application code and this is the
-# base image, so keeping the base independent of it avoids a build-context coupling
-# that buys nothing. What makes the duplication safe is the contract test
-# whisper/test_silero_pin_contract.py, which fails the moment the two drift apart.
-#
-# NOT a neutral change: 'master' currently resolves to 867c2aa, NOT to this pin.
-# Pinning v6.2 is a VERSION CHOICE that needs verifying against whatever the running
-# image carries - see config.py for the full note.
+# Preload the MIT-licensed detector, including its license, into the offline cache.
 ARG SILERO_VAD_REF=be95df9152c0d7618fa1edfeb296fc3dae32376f
 # ENV, not just ARG: an ARG disappears after the build, so an image built from
 # a different pin would silently report the default at runtime.

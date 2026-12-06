@@ -139,36 +139,12 @@ if (MODEL_CONFIG["model_name"], _REVISION) != (VERIFIED_MODEL, VERIFIED_MODEL_RE
 #
 # Why this is pinned (26.08.2026)
 # -------------------------------
-# Both the image build (whisper/Dockerfile.base) and the runtime loader
-# (whisper/vad_processor.py) called torch.hub.load('snakers4/silero-vad', ...)
-# with no revision, i.e. whatever HEAD of somebody else's repository happened to
-# be at that moment. Two consequences, both silent:
-#   * two builds a week apart can bake different VAD versions with no record;
-#   * build (force_reload=True) and runtime (force_reload=False) can disagree
-#     whenever the baked cache is absent.
-# Reproducibility is one of the three areas this project invites contributions
-# to, so an unpinned dependency of the audio front end is not a detail.
-#
-# Value: commit be95df9 = tag v6.2 = version 6.2.0. A commit SHA rather than a tag,
-# because tags can be moved to point at different code and a SHA cannot.
-#
-# 🔴 THIS IS A VERSION CHOICE, NOT A NEUTRAL PIN. An earlier version of this note
-# claimed the pin "does not change what a fresh build produces today, it only stops
-# the drift". That was WRONG and was corrected on 26.08 after checking the remote:
-#     master -> 867c2aa692646a1f1de3e94a15c9dd9f614c0acb
-#     v6.2   -> be95df9152c0d7618fa1edfeb296fc3dae32376f
-# The local torch.hub cache said 6.2.0, but a cache directory records when it was
-# fetched, not what HEAD is now. Pinning therefore MOVES a fresh build off master.
-#
-# 🔴 TWO THINGS TO SETTLE BEFORE THIS SHIPS TO PRODUCTION:
-#  1. Which revision the running image actually carries. The architecture record notes
-#     "silero-vad 5.0+", so the deployed VAD may be a 5.x - going to 6.2 would then
-#     be a behaviour change needing its own gate, not a hygiene fix.
-#  2. Runtime code and base image must ship TOGETHER. torch.hub keys its cache by
-#     reference: the baked cache directory is snakers4_silero-vad_<ref>. Pinned
-#     runtime code on an older base image (cached as _master) finds no cache and
-#     falls back to fetching from the network at startup - in a container that may
-#     have no egress, and during a service.
+# The image and both runtime paths use the same Torch Hub revision.
+# The seven Silero files used by the reference streaming detector match this revision
+# byte for byte. silero_vad.jit SHA-256:
+# e1122837f4154c511485fe0b9c64455f7b929c96fbb8d79fbdb336383ebd3720.
+# Upstream attribution and MIT license:
+# https://github.com/snakers4/silero-vad/blob/be95df9152c0d7618fa1edfeb296fc3dae32376f/LICENSE
 SILERO_VAD_REPO = "snakers4/silero-vad"
 SILERO_VAD_REF = os.getenv("SILERO_VAD_REF", "be95df9152c0d7618fa1edfeb296fc3dae32376f")
 

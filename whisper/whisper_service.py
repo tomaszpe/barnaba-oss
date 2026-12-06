@@ -3134,6 +3134,19 @@ async def cleanup_stale_sessions():
 # Main Entry Point
 # =============================================================================
 
+from normal_audio.api import router as normal_audio_router
+
+
+async def _normal_audio_recognize(pcm):
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    request = TranscribeRequest(audio=samples.tolist(), sample_rate=16000, language="de", task="transcribe")
+    response = await transcribe_audio(request)
+    return response.model_dump()
+
+
+app.include_router(normal_audio_router(_normal_audio_recognize))
+
+
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "8000"))
     uvicorn.run(

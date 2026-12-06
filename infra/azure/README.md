@@ -8,6 +8,8 @@ topology uses Azure Container Registry and three Azure Container Apps:
 - control-plane on the Consumption workload profile, with a managed identity scoped to
   starting and stopping the gateway and Whisper apps.
 
+Version 2.0 selects audio variant B for the gateway and Whisper. New broadcaster and listener sessions have a 21-day lifetime. The optional Tigrinya voice uses a CPU sidecar in the gateway app.
+
 No local Docker installation is required. Azure Container Registry builds the OCI images
 from the repository's Dockerfiles. The Dockerfiles are build inputs, not a supported
 local runtime.
@@ -22,7 +24,7 @@ local runtime.
   [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md#2-before-you-start));
 - an Azure Speech resource and key.
 
-Check profile availability before spending anything:
+Start with the tagged sources and the account checks in [the installation guide](../../docs/GETTING_STARTED.md#31-sign-in-and-check-the-gpu-profile). To list GPU profiles for a candidate region:
 
 ```powershell
 az containerapp env workload-profile list-supported --location swedencentral --output table
@@ -54,7 +56,10 @@ credentials remain disabled.
 
 Use the full source commit as the image tag. The script fails closed on abbreviated tags
 and dirty source trees, requires the tag to equal `HEAD`, and builds all four images
-remotely. It may be invoked from any working directory.
+remotely. For the optional Tigrinya sidecar, build with `-AcceptMmsNonCommercial` and set
+`enableMmsTigrinya` to true in the apps parameters file. This fifth image downloads
+the pinned Meta MMS weights, which are licensed for noncommercial use. See
+[the model card](https://huggingface.co/facebook/mms-tts-tir).
 
 ```powershell
 $sha = git rev-parse HEAD
@@ -72,16 +77,15 @@ keys, a PIN that is not exactly six characters, and a broadcaster password short
 13 characters. Pass secrets as secure deployment parameters or Key Vault references
 according to your organization's policy.
 
-The example file already contains the starter broadcaster password `Barnaba2026&!`.
-It is public, because it is printed in this repository. Change it right after the
-first successful start, as described in
-[docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md#8-change-the-broadcaster-password).
+Set a unique broadcaster password in the private parameters file before the first
+deployment. See [password rotation](../../docs/GETTING_STARTED.md#8-change-the-broadcaster-password).
+Choose a six-digit PIN for this installation. The application validates all six digits.
 
 ```powershell
 az deployment group create `
   --resource-group barnaba-oss-rg `
   --template-file infra/azure/apps.bicep `
-  --parameters @C:\secure\barnaba.parameters.json
+  --parameters '@C:\secure\barnaba.parameters.json'
 ```
 
 The gateway and control-plane are public HTTPS endpoints. Whisper has internal ingress
@@ -89,12 +93,12 @@ only: it has no end-user authentication and must not be exposed directly.
 
 Azure creates every Container App running. The template ends with a deployment script
 (`stopServiceApps`) that stops Whisper and the gateway with the control-plane identity, so no
-A100 replica runs until the operator starts the system. The script runs only on the first
-deployment; redeploying with a new password or PIN does not stop a running service.
+A100 replica runs until the operator starts the system. The script also runs when the image tag changes. Stop the service before applying any
+changes and check the resulting app states before the next broadcast.
 
 For congregations in Switzerland, [docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md#churches-and-organisations-in-switzerland)
-recommends Switzerland North for Azure OpenAI and Azure Speech. The apps stay in a region
-with an A100, because Switzerland North offers none.
+explains how to select regions and deployment types for Azure OpenAI and Azure Speech
+when the congregation has Swiss processing requirements.
 
 ### Pipeline settings
 
@@ -132,10 +136,11 @@ The deployment is not qualified merely because ARM reports `Succeeded`.
 5. Stop the system and confirm that the Whisper and gateway Container Apps report
    `Stopped` while control-plane remains running.
 6. Record the source SHA, ACR image digests, Azure region, workload profile, readiness
-   time, and result. This evidence is the `AZURE_REFERENCE_DEPLOYMENT_PASS` gate.
+   time, and result. Store this evidence with the installation. For 2.0 also verify the live path from a
+   microphone through a translated voice on a listener phone, including Stop followed by Start.
 
-The templates and static tests cannot close that gate. It requires a real Azure A100
-deployment built from the public export.
+These are operator acceptance checks. The 2.0 source release was prepared without a
+fresh Azure installation trial.
 
 The smoke script reads `BROADCASTER_PASSWORD` and `AZURE_SPEECH_KEY` from the process
 environment. It does not accept either secret as a command-line parameter. It attempts

@@ -545,6 +545,7 @@
                 const msg = JSON.parse(e.data);
                 switch (msg.type) {
                     case 'authenticated':
+                        window.normalAudioCaptureRate = msg.captureSampleRate === 16000 ? 16000 : null;
                         log(`Authenticated as ${msg.churchName}`, 'success');
                         speechSection.style.display = 'block';
                         checkWhisperStatus();  // Auto-check Whisper when authenticated
@@ -555,6 +556,7 @@
                         logout();
                         break;
                     case 'registered':
+                        window.normalAudioCaptureRate = msg.captureSampleRate === 16000 ? 16000 : null;
                         log(`Registered: ${msg.name}`, 'success');
                         speechSection.style.display = 'block';
                         checkWhisperStatus();  // Auto-check Whisper when registered
@@ -625,7 +627,7 @@
                 // Use NATIVE sample rate - don't force 16kHz!
                 // Chrome's internal resampling causes aliasing artifacts ("Whisper returns ." bug)
                 // Python server has high-quality torchaudio sinc resampling
-                audioContext = new AudioContext();
+                audioContext = new AudioContext(window.normalAudioCaptureRate ? {sampleRate: 16000} : {});
                 log(`Native sample rate: ${audioContext.sampleRate}Hz (server will resample)`, 'info');
 
                 // Load AudioWorklet processor
